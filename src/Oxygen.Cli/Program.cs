@@ -56,6 +56,7 @@ namespace Oxygen.Cli
             if (parsed.Has("--parallel")) options.MaxParallelDownloads = Math.Max(1, parsed.Int("--parallel", 6));
             if (parsed.Has("--isolate")) options.VersionIsolation = true;
             if (parsed.Has("--no-config")) options.UseConfigFile = false;
+            if (parsed.Has("--client-id")) options.AuthClientId = parsed.Get("--client-id");
 
             var client = new OxygenClient(options);
             var progress = new ConsoleProgress();
@@ -113,6 +114,19 @@ namespace Oxygen.Cli
 
                 case "config":
                     ConfigCommand(client, parsed);
+                    break;
+
+                case "login":
+                    await LoginCommandAsync(client, parsed, progress, ct);
+                    break;
+
+                case "logout":
+                    client.Logout();
+                    Console.WriteLine("已登出，并删除本地保存的账号凭据。");
+                    break;
+
+                case "whoami":
+                    WhoAmICommand(client, parsed);
                     break;
 
                 case "download":
@@ -379,6 +393,13 @@ namespace Oxygen.Cli
                 ExtraGameArgs = a.Get("--game-args")
             };
 
+            if (a.Has("--account"))
+            {
+                var account = await client.LoginSilentAsync(ct);
+                account.ApplyTo(settings, id);
+                p.Report("使用账号: " + account.Name + " (" + (account.IsOffline ? "离线" : "正版") + ")");
+            }
+
             var session = await client.LaunchGameAsync(settings, downloadAssets: !a.Has("--no-assets"), p, ct);
             Console.WriteLine("游戏已启动 (PID " + session.Process.Id + ")，运行日志: " + session.LogPath);
 
@@ -394,6 +415,56 @@ namespace Oxygen.Cli
             Console.WriteLine();
             Console.WriteLine("==== " + result.Summary + " ====");
             Console.WriteLine(result.ToText());
+        }
+
+        /// <summary>登录：默认微软设备码流程；--offline &lt;名字&gt; 离线登录；--silent 用已保存账号静默续期。</summary>
+        private static async Task LoginCommandAsync(OxygenClient client, ArgSet a, IProgress<string> p, CancellationToken ct)
+        {
+            var offlineName = a.Get("--offline");
+            if (!string.IsNullOrEmpty(offlineName))
+            {
+                var offline = client.LoginOffline(offlineName);
+                Console.WriteLine("离线登录完成");
+                Console.WriteLine(offline.ToText());
+                Console.WriteLine("账号文件: " + client.Accounts.Path);
+                return;
+            }
+
+            if (a.Has("--silent"))
+            {
+                var silent = await client.LoginSilentAsync(ct);
+                Console.WriteLine("静默登录成功");
+                Console.WriteLine(silent.ToText());
+                Console.WriteLine("账号文件: " + client.Accounts.Path);
+                return;
+            }
+
+            var challenge = await client.StartMicrosoftLoginAsync(ct);
+            Console.WriteLine("请在浏览器打开: " + challenge.VerificationUri);
+            Console.WriteLine("并输入代码: " + challenge.UserCode);
+            if (!string.IsNullOrEmpty(challenge.Message)) Console.WriteLine(challenge.Message);
+            Console.WriteLine("（" + challenge.ExpiresInSeconds + " 秒内有效，每 " + challenge.IntervalSeconds + " 秒轮询一次）");
+
+            var account = await client.CompleteMicrosoftLoginAsync(challenge, p, ct);
+            Console.WriteLine();
+            Console.WriteLine("登录成功");
+            Console.WriteLine(account.ToText());
+            Console.WriteLine("账号文件: " + client.Accounts.Path);
+        }
+
+        private static void WhoAmICommand(OxygenClient client, ArgSet a)
+        {
+            var account = client.CurrentAccount ?? client.Accounts.Load();
+            if (account == null)
+            {
+                Console.WriteLine("当前未登录。");
+                return;
+            }
+            if (a.Has("--json"))
+                Console.WriteLine(Newtonsoft.Json.JsonConvert.SerializeObject(account, Newtonsoft.Json.Formatting.Indented));
+            else
+                Console.WriteLine(account.ToText());
+            Console.WriteLine("账号文件: " + client.Accounts.Path);
         }
 
         private static void MemoryCommand(OxygenClient client, ArgSet a)
@@ -647,6 +718,11 @@ namespace Oxygen.Cli
             Console.WriteLine("      --json      退出后输出完整诊断 JSON");
             Console.WriteLine("  memory [versionId]                   显示自动内存建议 (-Xms/-Xmx)");
             Console.WriteLine("  crash <versionId>                    诊断上次崩溃 (--log 指定日志文件)");
+            Console.WriteLine("  login                                微软设备码登录（浏览器授权，无需密码输入到本程序）");
+            Console.WriteLine("      --offline <名字>                 离线登录（UUID 由名字派生）");
+            Console.WriteLine("      --silent                         用已保存的 refresh_token 静默登录");
+            Console.WriteLine("  logout                               登出并删除本地保存的账号凭据");
+            Console.WriteLine("  whoami                               显示当前账号 (--json 输出结构化字段)");
             Console.WriteLine("  loaders <mcVersion>                  查询 fabric/quilt 可用加载器版本");
             Console.WriteLine("  install-loader <loader> <mc> [ver]   安装加载器 (fabric/quilt/forge/neoforge/optifine)");
             Console.WriteLine("  modrinth search <query>              搜索模组/光影/材质/整合包 (--type mod|shader|resourcepack|modpack|datapack)");
@@ -668,6 +744,7 @@ namespace Oxygen.Cli
             Console.WriteLine("      config set javaByVersion <版本id> <路径>   按版本指定 Java");
             Console.WriteLine("      config set javaMajor 17                    强制使用某个 Java 主版本");
             Console.WriteLine("      config set curseForgeApiKey <key>          填写 CurseForge Key（不硬编码）");
+            Console.WriteLine("      config set authClientId <client_id>        微软登录用 Azure 应用 client_id（公开标识，非密钥）");
             Console.WriteLine("      config set customMirror <前缀>=<替换>      自定义下载源（配合 downloadSource custom）");
             Console.WriteLine("      config set maxMemoryMb 8192                固定最大内存（不设则自动计算）");
             Console.WriteLine("      config set minMemoryMb 1024                固定最小内存");
@@ -682,6 +759,8 @@ namespace Oxygen.Cli
             Console.WriteLine("  --isolate      本次启动启用版本隔离");
             Console.WriteLine("  --no-config    忽略 <mc>/Oxygen/config.json");
             Console.WriteLine("  --player <n>   --uuid <u>  --ram <mb>  --width <w> --height <h>");
+            Console.WriteLine("  --account      启动时使用已保存账号（静默登录后自动填充 uuid/token）");
+            Console.WriteLine("  --client-id <id>  本次运行使用的 Azure 应用 client_id（覆盖配置文件）");
             Console.WriteLine("  CurseForge API Key：配置文件 curseForgeApiKey 或环境变量 CURSEFORGE_API_KEY（不硬编码）");
         }
     }

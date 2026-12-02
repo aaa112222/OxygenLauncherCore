@@ -11,6 +11,7 @@ Minecraft Java 版启动器核心库（.NET Framework 4.8）。目标只有一�
 | 能力 | 说明 |
 |---|---|
 | 原版安装 | 版本清单解析、继承链合并、libraries/natives/assets 下载，支持 BMCLAPI 镜像与并发分块下载 |
+| 账号登录 | 微软设备码 OAuth → XBL → XSTS → Minecraft 换票；离线登录；`refresh_token` 用 DPAPI 加密落盘 |
 | 加载器 | Fabric / Quilt / Forge / NeoForge / OptiFine 一键安装，自动生成可启动版本 |
 | 启动 | 规则（rules）求值、参数模板替换、`${...}` 占位符、日志配置注入、版本隔离 |
 | 内存自动分配 | 按物理内存 + Java 32/64 位 + 游戏版本 + 模组数量自动给出 `-Xms/-Xmx` |
@@ -19,7 +20,7 @@ Minecraft Java 版启动器核心库（.NET Framework 4.8）。目标只有一�
 | 整合包 | `.mrpack`（Modrinth）与 `.zip`（CurseForge）解包安装，自动识别加载器与游戏版本 |
 | 配置 | `<mc>/Oxygen/config.json`，Java 选择、版本隔离、下载源、内存上限等 |
 
-核心**不硬编码任何密钥**：CurseForge API Key 只从配置文件或环境变量 `CURSEFORGE_API_KEY` 读取。
+核心**不硬编码任何密钥**：CurseForge API Key 只从配置文件或环境变量 `CURSEFORGE_API_KEY` 读取；微软登录只用公开的 Azure 应用 `client_id`（见下节），不存在任何 client_secret，用户令牌全部在运行时产生。
 
 ---
 
@@ -84,6 +85,78 @@ catch (Exception ex)
     var diag = client.Explain(ex, settings.VersionId);  // 统一转成 DiagnosisResult
     Console.WriteLine(diag.ToText());
 }
+```
+
+---
+
+## 登录
+
+核心**不含任何凭据**。登录唯一需要外部提供的是**公开的 Azure 应用 `client_id`**——它不是密码、不是密钥，可以放心写进客户端代码或配置文件；用户令牌全部在运行时通过 OAuth 交换得到，本仓库与二进制里没有任何 token / secret。
+
+### 一次性准备：注册 Azure 应用
+
+1. 打开 <https://portal.azure.com> → Microsoft Entra ID → 应用注册 → 新注册
+2. 账户类型选「个人 Microsoft 账户以及任何组织目录中的账户」
+3. 记下「应用程序(客户端) ID」，写进 `<mc>/Oxygen/config.json`：
+
+```json
+{ "authClientId": "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" }
+```
+
+也可以用命令行或单次参数覆盖：
+
+```powershell
+Oxygen.Cli config set authClientId <client_id>
+Oxygen.Cli login --client-id <client_id>
+```
+
+4. 该应用只需允许「公共客户端流」（设备码流程不需要 client_secret，也不需要回调地址）
+
+### 设备码登录（推荐：无回调、程序内不接触密码）
+
+```csharp
+var challenge = await client.StartMicrosoftLoginAsync();
+// 前端展示 challenge.ToText()：UserCode（如 ABCD-EFGH）+ VerificationUri
+Console.WriteLine(challenge.ToText());
+
+var account = await client.CompleteMicrosoftLoginAsync(challenge, progress);
+// account.Name / Uuid / AccessToken / Xuid / SkinUrl / ExpiresAtUtc
+```
+
+一步到位版本 `await client.LoginAsync(progress)`；前端只需把 `progress` 里的文案显示出来。
+
+### 静默登录（下次启动免登录）
+
+```csharp
+var account = await client.LoginSilentAsync();  // 用本地 refresh_token 换新 access_token
+account.ApplyTo(settings, versionId);           // 自动填 PlayerName / Uuid / AccessToken
+```
+
+token 被撤销或过期时抛 `AuthException`，重新走一次设备码即可。
+
+### 离线登录
+
+```csharp
+var account = client.LoginOffline("Steve");  // UUID = MD5("OfflinePlayer:" + name)，与官方离线模式一致
+```
+
+### 存取与安全
+
+- 账号文件 `<mc>/Oxygen/accounts.json`，Windows 下标记为隐藏文件
+- `refresh_token` 默认用 **DPAPI（CurrentUser）** 加密；不可用时降级为明文（文件仍隐藏）
+- `client.Logout()` 删除账号文件并清空 `CurrentAccount`
+- `client.CurrentAccount` / `client.AccountChanged` 供 UI 绑定
+- 未配置 `authClientId` 时，登录接口会抛出明确的错误提示，而不是静默失败
+
+命令行验收：
+
+```powershell
+Oxygen.Cli login                    # 设备码流程
+Oxygen.Cli login --offline Steve    # 离线
+Oxygen.Cli login --silent           # 静默续期
+Oxygen.Cli whoami [--json]
+Oxygen.Cli logout
+Oxygen.Cli launch 1.20.1 --account  # 用已保存账号启动
 ```
 
 ---
@@ -231,6 +304,7 @@ var pack = await client.Modpacks.InstallAsync(@"D:\pack.mrpack", @"D:\instances\
 | `javaByVersion` | 按版本指定 Java |
 | `javaMajor` | 强制 Java 主版本（8/11/17/21…） |
 | `curseForgeApiKey` | 由用户填写，核心不硬编码 |
+| `authClientId` | 微软登录用的 Azure 应用 client_id（公开标识，核心不硬编码） |
 | `maxDownloadThreads` / `maxParallelDownloads` | 并发控制 |
 | `versionManifestUrl` | 版本清单地址 |
 | `autoMemory` | 是否自动计算内存 |

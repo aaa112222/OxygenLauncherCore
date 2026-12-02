@@ -36,6 +36,12 @@ namespace Oxygen
         /// <summary>CurseForge API Key；由用户自行填写，核心不硬编码。</summary>
         [JsonProperty("curseForgeApiKey")] public string CurseForgeApiKey { get; set; }
 
+        /// <summary>
+        /// 微软登录所用的 Azure 应用 client_id。这是公开标识符（不是密钥，无 client_secret），
+        /// 由使用者自行注册后填入；核心不内置任何账号相关凭据。
+        /// </summary>
+        [JsonProperty("authClientId")] public string AuthClientId { get; set; }
+
         /// <summary>单文件并发连接数（HTTP Range 分块）。</summary>
         [JsonProperty("maxDownloadThreads")] public int? MaxDownloadThreads { get; set; }
 
@@ -156,6 +162,9 @@ namespace Oxygen
             if (string.IsNullOrEmpty(options.CurseForgeApiKey) && !string.IsNullOrEmpty(CurseForgeApiKey))
                 options.CurseForgeApiKey = CurseForgeApiKey;
 
+            if (string.IsNullOrEmpty(options.AuthClientId) && !string.IsNullOrEmpty(AuthClientId))
+                options.AuthClientId = AuthClientId;
+
             if (MaxDownloadThreads.HasValue && options.MaxDownloadThreads == 4)
                 options.MaxDownloadThreads = MaxDownloadThreads.Value;
 
@@ -178,6 +187,7 @@ namespace Oxygen
             cfg.VersionIsolation = options.VersionIsolation;
             cfg.JavaPath = options.JavaExecutable;
             cfg.CurseForgeApiKey = options.CurseForgeApiKey;
+            cfg.AuthClientId = options.AuthClientId;
             cfg.MaxDownloadThreads = options.MaxDownloadThreads;
             cfg.MaxParallelDownloads = options.MaxParallelDownloads;
             cfg.VersionManifestUrl = options.VersionManifestUrl;

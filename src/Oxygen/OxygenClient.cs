@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
+using Oxygen.Authentication;
 using Oxygen.Loaders;
 using Oxygen.Mods;
 
@@ -45,7 +46,17 @@ namespace Oxygen
             Modrinth = new ModrinthClient(Options, Downloader);
             CurseForge = new CurseForgeClient(Options, Downloader);
             Modpacks = new ModpackInstaller(Options, Downloader);
+            Accounts = new AccountStore(Options.MinecraftDirectory);
         }
+
+        /// <summary>账号持久化存储（&lt;mc&gt;/Oxygen/accounts.json）。</summary>
+        public AccountStore Accounts { get; }
+
+        /// <summary>当前登录账号；未登录时为 null。</summary>
+        public MinecraftAccount CurrentAccount { get; private set; }
+
+        /// <summary>登录状态变化（登录/切换/登出）时触发；登出时参数为 null。</summary>
+        public event EventHandler<MinecraftAccount> AccountChanged;
 
         /// <summary>当前生效的用户配置（&lt;mc&gt;/Oxygen/config.json）；未加载时为 null。</summary>
         public OxygenConfig Config { get; private set; }
@@ -65,6 +76,93 @@ namespace Oxygen
             Config = cfg;
             cfg.ApplyTo(Options);
             return cfg;
+        }
+
+        /// <summary>
+        /// 第一步：申请微软设备码登录。前端把返回的 UserCode 与 VerificationUri 展示给用户，
+        /// 然后调用 CompleteMicrosoftLoginAsync 等待授权完成。
+        /// </summary>
+        public async Task<DeviceCodeChallenge> StartMicrosoftLoginAsync(CancellationToken ct = default(CancellationToken))
+        {
+            var auth = new MicrosoftAuth(ResolveClientId());
+            return await auth.StartDeviceCodeAsync(ct).ConfigureAwait(false);
+        }
+
+        /// <summary>第二步：等待用户在浏览器完成授权，成功后换票、落盘并设为当前账号。</summary>
+        public async Task<MinecraftAccount> CompleteMicrosoftLoginAsync(DeviceCodeChallenge challenge,
+            IProgress<string> progress = null, CancellationToken ct = default(CancellationToken))
+        {
+            if (challenge == null) throw new ArgumentNullException(nameof(challenge));
+
+            var auth = new MicrosoftAuth(ResolveClientId());
+            var ms = await auth.WaitForTokenAsync(challenge, progress, ct).ConfigureAwait(false);
+            var account = await XboxAuth.LoginAsync(ms.AccessToken, ct).ConfigureAwait(false);
+            account.RefreshToken = ms.RefreshToken;
+            Adopt(account);
+            return account;
+        }
+
+        /// <summary>一步完成设备码登录（申请 + 轮询等待），progress 会收到给用户看的提示文案。</summary>
+        public async Task<MinecraftAccount> LoginAsync(IProgress<string> progress = null,
+            CancellationToken ct = default(CancellationToken))
+        {
+            var challenge = await StartMicrosoftLoginAsync(ct).ConfigureAwait(false);
+            progress?.Report(challenge.ToText());
+            return await CompleteMicrosoftLoginAsync(challenge, progress, ct).ConfigureAwait(false);
+        }
+
+        /// <summary>用已保存的 refresh_token 静默登录；失败（过期/撤销）时抛出 AuthException，需重新走设备码。</summary>
+        public async Task<MinecraftAccount> LoginSilentAsync(CancellationToken ct = default(CancellationToken))
+        {
+            var saved = Accounts.Load();
+            if (saved == null)
+                throw new AuthException("no_account", "没有已保存的账号，请先登录");
+            if (saved.IsOffline)
+            {
+                Adopt(saved);
+                return saved;
+            }
+            if (string.IsNullOrEmpty(saved.RefreshToken))
+                throw new AuthException("no_refresh_token", "已保存账号缺少 refresh_token，请重新登录");
+
+            var auth = new MicrosoftAuth(ResolveClientId());
+            var ms = await auth.RefreshAsync(saved.RefreshToken, ct).ConfigureAwait(false);
+            var account = await XboxAuth.LoginAsync(ms.AccessToken, ct).ConfigureAwait(false);
+            account.RefreshToken = ms.RefreshToken ?? saved.RefreshToken;
+            Adopt(account);
+            return account;
+        }
+
+        /// <summary>离线登录：不联网，UUID 由玩家名派生。</summary>
+        public MinecraftAccount LoginOffline(string playerName)
+        {
+            var account = OfflineAccount.Create(playerName);
+            Adopt(account);
+            return account;
+        }
+
+        /// <summary>登出并删除已保存的账号（含 refresh_token）。</summary>
+        public void Logout()
+        {
+            Accounts.Clear();
+            CurrentAccount = null;
+            var handler = AccountChanged;
+            if (handler != null) handler(this, null);
+        }
+
+        private void Adopt(MinecraftAccount account)
+        {
+            CurrentAccount = account;
+            Accounts.Save(account);
+            var handler = AccountChanged;
+            if (handler != null) handler(this, account);
+        }
+
+        private string ResolveClientId()
+        {
+            if (!string.IsNullOrWhiteSpace(Options.AuthClientId)) return Options.AuthClientId;
+            if (Config != null && !string.IsNullOrWhiteSpace(Config.AuthClientId)) return Config.AuthClientId;
+            return null;
         }
 
         /// <summary>按机器、版本与模组数量给出内存建议（供前端展示/调节）。</summary>

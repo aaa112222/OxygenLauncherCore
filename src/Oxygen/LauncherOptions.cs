@@ -19,6 +19,9 @@ namespace Oxygen
         /// <summary>CurseForge API Key；为空时依次读取配置文件与环境变量 CURSEFORGE_API_KEY。绝不硬编码。</summary>
         public string CurseForgeApiKey { get; set; }
 
+        /// <summary>微软登录所用 Azure 应用 client_id（公开标识，非密钥）；为空则无法进行正版登录。</summary>
+        public string AuthClientId { get; set; }
+
         /// <summary>单文件下载的最大并发连接数（HTTP Range 分块），默认 4。设为 1 则禁用分块。</summary>
         public int MaxDownloadThreads { get; set; } = 4;
 
