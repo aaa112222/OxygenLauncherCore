@@ -439,6 +439,27 @@ namespace Oxygen.Cli
                 return;
             }
 
+            if (a.Has("--remote"))
+            {
+                var code = a.Get("--code");
+                if (string.IsNullOrEmpty(code))
+                {
+                    var session = client.StartRemoteConnectLogin(openBrowser: !a.Has("--no-browser"));
+                    Console.WriteLine("远程连接登录（第二种方式）");
+                    Console.WriteLine(session.ToText());
+                    Console.WriteLine(session.BrowserOpened ? "已尝试打开浏览器。" : "未能自动打开浏览器，请手动复制上面的地址。");
+                    Console.WriteLine("登录完成后，把浏览器地址栏的完整地址（含 code=…）粘贴到这里并回车：");
+                    code = Console.ReadLine();
+                }
+
+                var remote = await client.CompleteRemoteConnectLoginAsync(code, ct);
+                Console.WriteLine();
+                Console.WriteLine("登录成功");
+                Console.WriteLine(remote.ToText());
+                Console.WriteLine("账号文件: " + client.Accounts.Path);
+                return;
+            }
+
             var challenge = await client.StartMicrosoftLoginAsync(ct);
             Console.WriteLine("请在浏览器打开: " + challenge.VerificationUri);
             Console.WriteLine("并输入代码: " + challenge.UserCode);
@@ -721,6 +742,9 @@ namespace Oxygen.Cli
             Console.WriteLine("  login                                微软设备码登录（浏览器授权，无需密码输入到本程序）");
             Console.WriteLine("      --offline <名字>                 离线登录（UUID 由名字派生）");
             Console.WriteLine("      --silent                         用已保存的 refresh_token 静默登录");
+            Console.WriteLine("      --remote                         第二种方式：远程连接登录 (aka.ms/remoteconnect)");
+            Console.WriteLine("      --code <地址或授权码>            配合 --remote 免交互回填");
+            Console.WriteLine("      --no-browser                     配合 --remote 不自动拉起浏览器");
             Console.WriteLine("  logout                               登出并删除本地保存的账号凭据");
             Console.WriteLine("  whoami                               显示当前账号 (--json 输出结构化字段)");
             Console.WriteLine("  loaders <mcVersion>                  查询 fabric/quilt 可用加载器版本");

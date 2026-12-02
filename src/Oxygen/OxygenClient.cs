@@ -133,6 +133,24 @@ namespace Oxygen
             return account;
         }
 
+        /// <summary>
+        /// 第二种登录方式（远程连接 / aka.ms/remoteconnect）：生成授权地址并拉起浏览器。
+        /// 用户登录完成后，把浏览器地址栏内容交给 CompleteRemoteConnectLoginAsync 即可。
+        /// </summary>
+        public RemoteConnectSession StartRemoteConnectLogin(bool openBrowser = true)
+        {
+            return RemoteConnectLogin.Start(ResolveClientId(), openBrowser);
+        }
+
+        /// <summary>第二步：把用户回填的回调地址（或授权码）换成账号，成功后落盘并设为当前账号。</summary>
+        public async Task<MinecraftAccount> CompleteRemoteConnectLoginAsync(string codeOrUrl,
+            CancellationToken ct = default(CancellationToken))
+        {
+            var account = await RemoteConnectLogin.SignInAsync(ResolveClientId(), codeOrUrl, ct).ConfigureAwait(false);
+            Adopt(account);
+            return account;
+        }
+
         /// <summary>离线登录：不联网，UUID 由玩家名派生。</summary>
         public MinecraftAccount LoginOffline(string playerName)
         {

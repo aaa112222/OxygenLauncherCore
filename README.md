@@ -11,7 +11,7 @@ Minecraft Java 版启动器核心库（.NET Framework 4.8）。目标只有一�
 | 能力 | 说明 |
 |---|---|
 | 原版安装 | 版本清单解析、继承链合并、libraries/natives/assets 下载，支持 BMCLAPI 镜像与并发分块下载 |
-| 账号登录 | 微软设备码 OAuth → XBL → XSTS → Minecraft 换票；离线登录；`refresh_token` 用 DPAPI 加密落盘 |
+| 账号登录 | 微软设备码 OAuth → XBL → XSTS → Minecraft 换票；远程连接（aka.ms/remoteconnect）回填登录；离线登录；`refresh_token` 用 DPAPI 加密落盘 |
 | 加载器 | Fabric / Quilt / Forge / NeoForge / OptiFine 一键安装，自动生成可启动版本 |
 | 启动 | 规则（rules）求值、参数模板替换、`${...}` 占位符、日志配置注入、版本隔离 |
 | 内存自动分配 | 按物理内存 + Java 32/64 位 + 游戏版本 + 模组数量自动给出 `-Xms/-Xmx` |
@@ -125,6 +125,35 @@ var account = await client.CompleteMicrosoftLoginAsync(challenge, progress);
 
 一步到位版本 `await client.LoginAsync(progress)`；前端只需把 `progress` 里的文案显示出来。
 
+### 远程连接登录（第二种方式：aka.ms/remoteconnect）
+
+不轮询、不等待，浏览器登录完成后把地址栏内容粘回来即可。适合设备码流程被网络/代理阻断，或用户更习惯网页登录的情况。
+
+```csharp
+var session = client.StartRemoteConnectLogin();   // 自动拉起浏览器
+// session.LandingUri  = https://aka.ms/remoteconnect
+// session.AuthorizeUri = 授权地址（登录后地址栏会带 code=…）
+Console.WriteLine(session.ToText());
+
+var account = await client.CompleteRemoteConnectLoginAsync(pastedUrlOrCode);
+```
+
+`CompleteRemoteConnectLoginAsync` 接受三种回填形式，都会自动解析：
+
+- 完整回调地址 `https://login.live.com/oauth20_desktop.srf?code=M.R3_BAY.xxx&lc=1033`
+- 只含参数片段 `code=M.R3_BAY.xxx&lc=1033`
+- 裸授权码 `M.R3_BAY.xxx`
+
+命令行：
+
+```powershell
+Oxygen.Cli login --remote                      # 打印地址 + 拉起浏览器 + 粘贴回填
+Oxygen.Cli login --remote --code "<地址>"      # 免交互
+Oxygen.Cli login --remote --no-browser         # 只打印地址，不拉浏览器
+```
+
+两种方式共用同一个公开 `client_id`，登录成功后都会走同一条 XBL/XSTS/Minecraft 换票链，落盘与静默续期行为完全一致。
+
 ### 静默登录（下次启动免登录）
 
 ```csharp
@@ -152,6 +181,7 @@ var account = client.LoginOffline("Steve");  // UUID = MD5("OfflinePlayer:" + na
 
 ```powershell
 Oxygen.Cli login                    # 设备码流程
+Oxygen.Cli login --remote           # 远程连接流程 (aka.ms/remoteconnect)
 Oxygen.Cli login --offline Steve    # 离线
 Oxygen.Cli login --silent           # 静默续期
 Oxygen.Cli whoami [--json]
