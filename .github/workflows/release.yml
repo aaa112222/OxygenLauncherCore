@@ -1,0 +1,98 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号（不带 v，例如 1.0.1）'
+        required: true
+        default: '1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_EVENT_NAME -eq 'push') {
+            $tag = $env:GITHUB_REF_NAME
+          } else {
+            $tag = "v${{ inputs.version }}"
+          }
+          $ver = $tag.TrimStart('v')
+          "version=$ver" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          Write-Host "Release tag: $tag / version: $ver"
+
+      - name: Restore
+        shell: pwsh
+        run: dotnet restore src/Oxygen/Oxygen.csproj
+
+      - name: Build Oxygen.dll
+        shell: pwsh
+        run: >
+          dotnet build src/Oxygen/Oxygen.csproj
+          -c Release
+          --no-restore
+          -p:Version=${{ steps.ver.outputs.version }}
+          -p:ContinuousIntegrationBuild=true
+
+      - name: Package
+        id: pack
+        shell: pwsh
+        run: |
+          $ver = '${{ steps.ver.outputs.version }}'
+          $bin = 'src/Oxygen/bin/Release/net48'
+          if (-not (Test-Path "$bin/Oxygen.dll")) { throw "Oxygen.dll 未生成：$bin" }
+
+          $out = "dist/Oxygen-$ver"
+          New-Item -ItemType Directory -Path $out -Force | Out-Null
+          Copy-Item "$bin/Oxygen.dll" $out
+          Copy-Item "$bin/Oxygen.pdb" $out -ErrorAction SilentlyContinue
+          Copy-Item "$bin/Newtonsoft.Json.dll" $out -ErrorAction SilentlyContinue
+          Copy-Item 'README.md','LICENSE.md' $out
+
+          $zip = "dist/Oxygen-$ver.zip"
+          Compress-Archive -Path "$out/*" -DestinationPath $zip -Force
+
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  Oxygen-$ver.zip" | Set-Content -Path "$zip.sha256" -Encoding utf8
+
+          "zip=$zip" >> $env:GITHUB_OUTPUT
+          Get-ChildItem $out | Format-Table Name, Length
+          Write-Host "SHA256: $hash"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Oxygen-${{ steps.ver.outputs.version }}
+          path: dist/
+
+      - name: Create GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = '${{ steps.ver.outputs.tag }}'
+          $zip = '${{ steps.pack.outputs.zip }}'
+          gh release create $tag $zip "$zip.sha256" `
+            --title "Oxygen $tag" `
+            --generate-notes `
+            --target "${{ github.sha }}"

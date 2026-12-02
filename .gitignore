@@ -23,3 +23,7 @@ obj/
 *.local.json
 nupkg/
 *.nupkg
+
+# 发布打包产物
+dist/
+*.zip
