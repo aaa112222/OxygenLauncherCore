@@ -52,22 +52,20 @@ namespace Oxygen
         /// <summary>分块下载时的整体进度回调（已完成字节数 / 总字节数），可为 null。</summary>
         public IProgress<KeyValuePair<long, long>> Progress { get; set; }
 
-        public Downloader(Mirror mirror, int maxRetries = 3)
+        /// <summary>当前生效的代理设置（供诊断与展示）。</summary>
+        public ProxySettings Proxy { get; private set; }
+
+        public Downloader(Mirror mirror, int maxRetries = 3, ProxySettings proxy = null)
         {
             _mirror = mirror ?? Mirror.Official();
             MaxRetries = maxRetries;
+            Proxy = proxy ?? ProxySettings.System();
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
             ServicePointManager.DefaultConnectionLimit = 64;
 
-            var handler = new HttpClientHandler
-            {
-                AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
-                AllowAutoRedirect = true,
-                MaxConnectionsPerServer = 32
-            };
-            _http = new HttpClient(handler);
+            _http = new HttpClient(Proxy.CreateHandler(32));
             _http.Timeout = TimeSpan.FromMinutes(2);
-            _http.DefaultRequestHeaders.UserAgent.ParseAdd("OxygenLauncher/1.0.0");
+            _http.DefaultRequestHeaders.UserAgent.ParseAdd("OxygenLauncher/2.0.0");
         }
 
         public string Rewrite(string url)

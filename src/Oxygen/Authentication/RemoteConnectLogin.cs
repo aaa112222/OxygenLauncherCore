@@ -35,13 +35,8 @@ namespace Oxygen.Authentication
     {
         public const string LandingUri = "https://aka.ms/remoteconnect";
 
-        private const string AuthorizeUrl = "https://login.live.com/oauth20_authorize.srf";
-        private const string TokenUrl = "https://login.live.com/oauth20_token.srf";
-        private const string RedirectUri = "https://login.live.com/oauth20_desktop.srf";
-        private const string Scope = "XboxLive.signin offline_access";
-
         /// <summary>构造授权地址，并尝试拉起系统浏览器。</summary>
-        public static RemoteConnectSession Start(string clientId, bool openBrowser = true)
+        public static RemoteConnectSession Start(string clientId, bool openBrowser = true, AuthEndpoints endpoints = null)
         {
             if (string.IsNullOrWhiteSpace(clientId))
                 throw new AuthException("missing_client_id",
@@ -50,19 +45,20 @@ namespace Oxygen.Authentication
             var session = new RemoteConnectSession
             {
                 LandingUri = LandingUri,
-                AuthorizeUri = BuildAuthorizeUrl(clientId.Trim())
+                AuthorizeUri = BuildAuthorizeUrl(clientId.Trim(), endpoints)
             };
             if (openBrowser) session.BrowserOpened = TryOpenBrowser(session.AuthorizeUri);
             return session;
         }
 
-        public static string BuildAuthorizeUrl(string clientId)
+        public static string BuildAuthorizeUrl(string clientId, AuthEndpoints endpoints = null)
         {
-            return AuthorizeUrl
+            var ep = endpoints ?? AuthEndpoints.Default();
+            return ep.Resolve(ep.AuthorizeUrl)
                    + "?client_id=" + Uri.EscapeDataString(clientId)
                    + "&response_type=code"
-                   + "&redirect_uri=" + Uri.EscapeDataString(RedirectUri)
-                   + "&scope=" + Uri.EscapeDataString(Scope)
+                   + "&redirect_uri=" + Uri.EscapeDataString(ep.RedirectUri)
+                   + "&scope=" + Uri.EscapeDataString(ep.Scope)
                    + "&display=touch"
                    + "&prompt=select_account";
         }
@@ -97,30 +93,31 @@ namespace Oxygen.Authentication
 
         /// <summary>用回填内容换取微软令牌，并完成 XBL → XSTS → Minecraft 换票。</summary>
         public static async Task<MinecraftAccount> SignInAsync(string clientId, string codeOrUrl,
-            CancellationToken ct = default(CancellationToken))
+            CancellationToken ct = default(CancellationToken), AuthEndpoints endpoints = null)
         {
-            var token = await ExchangeCodeAsync(clientId, ExtractCode(codeOrUrl), ct).ConfigureAwait(false);
-            var account = await XboxAuth.LoginAsync(token.AccessToken, ct).ConfigureAwait(false);
+            var token = await ExchangeCodeAsync(clientId, ExtractCode(codeOrUrl), ct, endpoints).ConfigureAwait(false);
+            var account = await XboxAuth.LoginAsync(token.AccessToken, endpoints, ct).ConfigureAwait(false);
             account.RefreshToken = token.RefreshToken;
             return account;
         }
 
         public static async Task<MsTokenResponse> ExchangeCodeAsync(string clientId, string code,
-            CancellationToken ct = default(CancellationToken))
+            CancellationToken ct = default(CancellationToken), AuthEndpoints endpoints = null)
         {
             if (string.IsNullOrWhiteSpace(clientId))
                 throw new AuthException("missing_client_id", "未配置 authClientId，无法完成远程连接登录");
 
+            var ep = endpoints ?? AuthEndpoints.Default();
             var form = new Dictionary<string, string>
             {
                 { "client_id", clientId.Trim() },
                 { "grant_type", "authorization_code" },
                 { "code", code },
-                { "redirect_uri", RedirectUri },
-                { "scope", Scope }
+                { "redirect_uri", ep.RedirectUri },
+                { "scope", ep.Scope }
             };
 
-            var json = await AuthHttp.PostFormAsync(TokenUrl, form, ct).ConfigureAwait(false);
+            var json = await AuthHttp.PostFormAsync(ep.Resolve(ep.LiveTokenUrl), form, ct).ConfigureAwait(false);
             var accessToken = (string)json["access_token"];
             if (string.IsNullOrEmpty(accessToken))
                 throw new AuthException("invalid_token_response", "微软未返回 access_token，授权码可能已过期，请重新登录");

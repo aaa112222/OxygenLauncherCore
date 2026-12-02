@@ -26,22 +26,26 @@ namespace Oxygen.Authentication
 
     /// <summary>
     /// 认证专用 HTTP 客户端。与 Downloader 分离：认证请求不走镜像重写，也不带下载器的分块/重试逻辑。
+    /// 代理由 AuthHttp.Configure 统一注入，保证认证与下载使用同一套代理设置。
     /// </summary>
     internal static class AuthHttp
     {
-        private static readonly HttpClient Client = Create();
+        private static HttpClient Client = Create(null);
 
-        private static HttpClient Create()
+        /// <summary>按启动器代理设置重建客户端（每次创建 OxygenClient 时调用）。</summary>
+        internal static void Configure(ProxySettings proxy)
+        {
+            var old = Client;
+            Client = Create(proxy);
+            try { old.Dispose(); } catch { }
+        }
+
+        private static HttpClient Create(ProxySettings proxy)
         {
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
-            var handler = new HttpClientHandler
-            {
-                AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
-                AllowAutoRedirect = true
-            };
-            var client = new HttpClient(handler);
+            var client = new HttpClient((proxy ?? ProxySettings.System()).CreateHandler(16));
             client.Timeout = TimeSpan.FromSeconds(60);
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("OxygenLauncher/1.0.0");
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("OxygenLauncher/2.0.0");
             return client;
         }
 

@@ -392,6 +392,13 @@ namespace Oxygen
             return 0;
         }
 
+        /// <summary>探测指定 java 可执行文件的主版本号（失败返回 0，不抛异常）。</summary>
+        public static int ProbeMajor(string exe)
+        {
+            if (string.IsNullOrWhiteSpace(exe) || !File.Exists(exe)) return 0;
+            try { return Probe(exe)?.MajorVersion ?? 0; } catch { return 0; }
+        }
+
         /// <summary>把 javaw.exe 转换为 java.exe（安装器需要标准输出）。</summary>
         public static string ToConsoleJava(string exe)
         {

@@ -59,19 +59,21 @@ namespace Oxygen.Authentication
     /// </summary>
     public class MicrosoftAuth
     {
-        private const string DeviceCodeUrl = "https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode";
-        private const string TokenUrl = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
-        private const string Scope = "XboxLive.signin offline_access";
-
         private readonly string _clientId;
+        private readonly AuthEndpoints _endpoints;
 
-        public MicrosoftAuth(string clientId)
+        public MicrosoftAuth(string clientId, AuthEndpoints endpoints = null)
         {
             if (string.IsNullOrWhiteSpace(clientId))
                 throw new AuthException("missing_client_id",
                     "未配置 authClientId。请在 <mc>/Oxygen/config.json 填写你自己的 Azure 应用 client_id（公开标识，不是密码），详见 README「登录」章节。");
             _clientId = clientId.Trim();
+            _endpoints = endpoints ?? AuthEndpoints.Default();
         }
+
+        private string DeviceCodeUrl { get { return _endpoints.Resolve(_endpoints.DeviceCodeUrl); } }
+        private string TokenUrl { get { return _endpoints.Resolve(_endpoints.TokenUrl); } }
+        private string Scope { get { return _endpoints.Scope; } }
 
         /// <summary>第一步：申请设备码。返回后由前端展示 UserCode / VerificationUri。</summary>
         public async Task<DeviceCodeChallenge> StartDeviceCodeAsync(CancellationToken ct = default(CancellationToken))

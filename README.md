@@ -1,8 +1,8 @@
 # Oxygen Launcher Core
 
-Minecraft Java 版启动器核心库（.NET Framework 4.8）。目标只有一个：**客户端只需要写前端交互页面和少量与 core 的交互**。
+Minecraft Java 版 + 基岩版（MCBE）启动器核心库（.NET Framework 4.8）。目标只有一个：**客户端只需要写前端交互页面和少量与 core 的交互**。
 
-安装、启动、内存分配、崩溃诊断、模组/光影/材质/整合包拉取全部由核心完成，并且所有结果都是结构化对象，可直接 JSON 序列化丢给前端展示。
+安装、启动、内存分配、崩溃诊断、模组/光影/材质/整合包拉取、实例管理、Mod 预校验、Java 自动下载，以及基岩版的下载/登录/启动全部由核心完成，并且所有结果都是结构化对象，可直接 JSON 序列化丢给前端展示。
 
 ---
 
@@ -19,6 +19,12 @@ Minecraft Java 版启动器核心库（.NET Framework 4.8）。目标只有一�
 | 内容拉取 | Modrinth 搜索/详情/版本/下载，CurseForge 搜索/下载 |
 | 整合包 | `.mrpack`（Modrinth）与 `.zip`（CurseForge）解包安装，自动识别加载器与游戏版本 |
 | 配置 | `<mc>/Oxygen/config.json`，Java 选择、版本隔离、下载源、内存上限等 |
+| 网络代理 | 系统代理自动读取 / 关闭 / 自定义 HTTP 代理，统一下发给下载器与认证链路 |
+| 认证中转 | 微软认证端点可改写为国内中转地址（path 或 query 模式），应对超时 |
+| 实例模型 | 每个实例独立目录与配置：Java 路径、JVM 参数、游戏参数、环境变量、内存、预校验策略 |
+| Mod 预校验 | 启动前扫描 `mods`，解析 Fabric/Quilt/Forge/NeoForge 元数据，检测缺失前置与 Mod ID 冲突 |
+| Java 自动下载 | 解析 Mojang 官方 runtime 清单，按组件匹配下载并解压到 `runtime/`，安装后校验 |
+| 基岩版 MCBE | 版本清单解析、隔离版下载 / 商店版导入、Xbox 认证（XBL→XSTS→多人游戏）、启动与崩溃日志解析 |
 
 核心**不硬编码任何密钥**：CurseForge API Key 只从配置文件或环境变量 `CURSEFORGE_API_KEY` 读取；微软登录只用公开的 Azure 应用 `client_id`（见下节），不存在任何 client_secret，用户令牌全部在运行时产生。
 
@@ -86,6 +92,119 @@ catch (Exception ex)
     Console.WriteLine(diag.ToText());
 }
 ```
+
+---
+
+## 网络代理与认证中转（2.0.0）
+
+代理统一走 `ProxySettings`，下载器与认证链路共用同一套 handler，保证「下载能通、登录也能通」。
+
+```csharp
+var options = new LauncherOptions
+{
+    // 三选一：
+    Proxy = ProxySettings.System(),                       // 读取系统代理（默认）
+    // Proxy = ProxySettings.None(),                      // 直连
+    // Proxy = ProxySettings.Custom("http://127.0.0.1:7890"),  // 自定义，可带用户名密码
+
+    // 认证接口中转：把微软/Xbox 端点改写为你的中转地址
+    AuthEndpoints = AuthEndpoints.Default().WithRelay("https://relay.example.com", "path"),
+};
+```
+
+`AuthEndpoints` 只做地址替换，不携带任何密钥；中转服务由使用方自行部署。CLI 也支持：`--proxy http://127.0.0.1:7890`、`--relay https://relay.example.com`。
+
+---
+
+## 实例模型（2.0.0）
+
+每个实例拥有独立目录、独立 Java 路径、独立 JVM/游戏参数、独立环境变量与内存设置，互不干扰。
+
+```csharp
+var inst = client.Instances.Create("1.20.1 生存", "1.20.1", loader: "fabric");
+
+inst.Config.JavaPath = @"C:\Java\jdk21\bin\javaw.exe";
+inst.Config.JvmArgs = "-XX:+UseG1GC -XX:+ParallelRefProcEnabled";
+inst.Config.GameArgs = "--fullscreen";
+inst.Config.MaxMemoryMb = 8192;
+inst.Config.Environment["JAVA_TOOL_OPTIONS"] = "-Dfile.encoding=UTF-8";
+inst.Config.Preflight = "block";      // off / warn / block
+inst.Save();
+
+var session = await client.LaunchInstanceAsync(inst.Id, account);
+```
+
+实例目录结构：`<instances>/<id>/` 下含 `instance.json`、`mods/`、`config/`、`saves/`、`resourcepacks/` 等。`client.Instances` 提供 `List / Create / Delete / Duplicate / Get`。
+
+---
+
+## Mod 预校验（2.0.0）
+
+启动前完全离线扫描 `mods` 目录，解析 `fabric.mod.json` / `quilt.mod.json` / `mods.toml` / `mcmod.info`，检测：
+
+- **缺失前置**：依赖了不存在于 `mods` 中的 Mod ID；
+- **ID 冲突**：多个文件声明同一个 Mod ID（通常是重复安装或版本混装）。
+
+```csharp
+var result = client.PreflightMods(settings);   // 或 ModPreflight.Run(options, modsDir, loader)
+if (result.HasErrors) Console.WriteLine(result.ToText());
+```
+
+`LaunchSettings.PreflightMode` 为 `Block` 时，存在错误会直接抛出异常中止启动；`Warn` 仅提示。
+
+---
+
+## Java 自动下载（2.0.0）
+
+对接 Mojang 官方 runtime 清单，按目标主版本选择组件（如 `java-runtime-gamma`），下载分文件、解压到 `runtime/`，并校验安装结果。
+
+```csharp
+var result = await client.Java.EnsureAsync(21, progress);   // 已存在则直接复用
+Console.WriteLine(result.ToText());                          // 含安装路径与版本
+```
+
+CLI：`Oxygen.Cli java-download 21`。
+
+---
+
+## 基岩版 MCBE（2.0.0）
+
+与 Java 版完全独立的一条链路，入口为 `client.Bedrock`。
+
+```csharp
+// 1. 版本清单
+var manifest = await client.Bedrock.GetManifestAsync(progress);
+
+// 2. 下载隔离版（解压到 <bedrock>/versions/<版本>）
+var version = await client.Bedrock.InstallByVersionAsync("1.21.50.07", progress);
+
+// 或导入已安装的商店版（只登记路径，不复制文件）
+var store = client.Bedrock.ImportStore(@"C:\Program Files\WindowsApps\Microsoft.MinecraftUWP_...");
+
+// 3. Xbox 认证：XBL → XSTS(依赖方 http://xboxlive.com) → multiplayer.minecraft.net
+var credentials = await client.Bedrock.LoginAsync(msaAccessToken);
+
+// 4. 启动并监控；退出后自动解析日志
+var session = client.Bedrock.Launch(version, new BedrockLaunchSettings { Silent = false });
+var diagnosis = await session.ExitTask;
+Console.WriteLine(diagnosis.ToText());
+```
+
+商店版通过 `explorer.exe shell:AppsFolder\Microsoft.MinecraftUWP_8wekyb3d8bbwe!App` 激活；隔离版直接运行解包后的 `Minecraft.Windows.exe`。崩溃解析读取商店版日志目录（`%LOCALAPPDATA%\Packages\Microsoft.MinecraftUWP_8wekyb3d8bbwe\LocalState\logs`），匹配内存不足、断言失败、附加包错误、图形设备、网络等特征并给出解决方案。
+
+### 没有微软商店怎么办
+
+基岩版 Windows 客户端官方只通过 Microsoft Store 分发，没有公开的下载清单接口。因此核心提供三条**都不需要商店**的路径：
+
+| 方式 | 用法 | 说明 |
+|---|---|---|
+| 本地安装包 | `bedrock install-package <文件> [版本]` | 支持 `.msix` / `.appx` / `.msixbundle` / `.appxbundle` / `.zip`；bundle 会自动挑当前架构的子包；版本号优先从 `AppxManifest.xml` 读取 |
+| 直链下载 | `bedrock install-url <直链> [版本] [--sha256]` | 先下载到 `<bedrock>/cache`，再按上面的规则解包 |
+| 已有安装 | `bedrock detect` / `bedrock import-store <目录>` | `detect` 自动扫描 `WindowsApps`（通常被系统禁止枚举，失败时手动指定路径）；只登记路径不复制文件 |
+
+安装包可从官方商店页面抓到的 `.msixbundle` 链接、或你自己合法获取的包体获得；核心不内置任何商店链接或签名，也不做绕过授权的事。清单地址可用 `bedrockManifestUrl` 指向自建服务，清单格式见 `BedrockVersionManifest.Parse`。
+
+CLI：`Oxygen.Cli bedrock list|install|install-package|install-url|detect|import-store|installed|login|launch|crash`。
 
 ---
 
@@ -339,6 +458,10 @@ var pack = await client.Modpacks.InstallAsync(@"D:\pack.mrpack", @"D:\instances\
 | `versionManifestUrl` | 版本清单地址 |
 | `autoMemory` | 是否自动计算内存 |
 | `minMemoryMb` / `maxMemoryMb` | 手动内存上限 |
+| `proxyMode` | `system`（默认）/ `none` / `custom` |
+| `proxyUrl` / `proxyUsername` / `proxyBypassList` | 自定义代理地址、用户名、例外列表 |
+| `authRelayBase` / `authRelayMode` | 认证接口中转基址与模式（`path` / `query`） |
+| `bedrockManifestUrl` / `bedrockDirectory` | 基岩版清单地址与安装根目录 |
 
 ```csharp
 client.Config;                 // 当前配置
@@ -365,9 +488,21 @@ Oxygen.Cli curseforge search jei --game 1.20.1
 Oxygen.Cli modpack pack.mrpack --instance D:\instances\pack
 Oxygen.Cli java 1.20.1
 Oxygen.Cli config show
+
+# 2.0.0 新增
+Oxygen.Cli instance create "生存服" 1.20.1 --loader fabric
+Oxygen.Cli instance set 生存服 jvmargs "-XX:+UseG1GC"
+Oxygen.Cli instance launch 生存服
+Oxygen.Cli preflight 生存服
+Oxygen.Cli java-download 21
+Oxygen.Cli bedrock list
+Oxygen.Cli bedrock install 1.21.50.07
+Oxygen.Cli bedrock import-store "C:\Program Files\WindowsApps\Microsoft.MinecraftUWP_1.21.50.0_x64__8wekyb3d8bbwe"
+Oxygen.Cli bedrock launch 1.21.50.07
+Oxygen.Cli proxy
 ```
 
-常用全局选项：`--dir`（.minecraft 目录）、`--java`、`--mirror`、`--threads`、`--parallel`、`--isolate`、`--no-config`。
+常用全局选项：`--dir`（.minecraft 目录）、`--java`、`--mirror`、`--threads`、`--parallel`、`--isolate`、`--no-config`、`--proxy`、`--relay`。
 
 ---
 
@@ -386,7 +521,11 @@ src/Oxygen/
   MemoryAdvisor.cs       内存自动分配
   Diagnostics/           日志读取、崩溃规则库、诊断结果
   Loaders/               Fabric/Quilt/Forge/NeoForge/OptiFine
-  Mods/                  Modrinth / CurseForge / 整合包
+  Mods/                  Modrinth / CurseForge / 整合包 / ModPreflight 预校验
+  Net/                   代理设置（ProxySettings）、认证端点与中转（AuthEndpoints）
+  Instances/             实例模型与管理器
+  Java/                  Java 运行时自动下载
+  Bedrock/               基岩版清单/下载/认证/启动/崩溃解析
 src/Oxygen.Cli/          命令行入口
 ```
 
@@ -394,7 +533,7 @@ src/Oxygen.Cli/          命令行入口
 
 ## 说明
 
-- 本项目只提供启动器核心能力，**不包含账号登录/Microsoft 认证**；`LaunchSettings` 允许外部传入 `PlayerName` / `Uuid` / `AccessToken`。
+- 本项目提供启动器核心能力：账号登录（微软设备码 / 远程连接 / 离线）与 `LaunchSettings` 外部传入两种方式都支持。
 - 下载内容来自 Mojang、Modrinth、CurseForge 等第三方，请遵守其各自的服务条款。
 - 与 Mojang / Microsoft 无任何关联。
 

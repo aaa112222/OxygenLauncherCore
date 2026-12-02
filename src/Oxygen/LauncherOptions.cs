@@ -6,6 +6,7 @@ namespace Oxygen
     public class LauncherOptions
     {
         private Mirror _mirror = Mirror.Official();
+        private ProxySettings _proxy = new ProxySettings { Mode = "system" };
 
         /// <summary>.minecraft 目录（默认 %APPDATA%\.minecraft）。</summary>
         public string MinecraftDirectory { get; set; }
@@ -21,6 +22,29 @@ namespace Oxygen
 
         /// <summary>微软登录所用 Azure 应用 client_id（公开标识，非密钥）；为空则无法进行正版登录。</summary>
         public string AuthClientId { get; set; }
+
+        /// <summary>认证接口端点（可设置中转地址应对国内网络超时）；为 null 时使用官方地址。</summary>
+        public AuthEndpoints AuthEndpoints { get; set; }
+
+        /// <summary>网络代理设置（system/none/custom）；默认读取系统代理。</summary>
+        public ProxySettings Proxy
+        {
+            get { return _proxy; }
+            set
+            {
+                _proxy = value ?? new ProxySettings { Mode = "system" };
+                if (value != null) _proxy.MarkSpecified();
+            }
+        }
+
+        /// <summary>调用方是否显式指定了代理（供配置文件加载时判断优先级）。</summary>
+        public bool ProxySpecified => _proxy != null && _proxy.Specified;
+
+        /// <summary>由配置文件设置代理，不标记为显式指定。</summary>
+        public void SetProxyFromConfig(ProxySettings proxy)
+        {
+            if (proxy != null) _proxy = proxy;
+        }
 
         /// <summary>单文件下载的最大并发连接数（HTTP Range 分块），默认 4。设为 1 则禁用分块。</summary>
         public int MaxDownloadThreads { get; set; } = 4;
@@ -60,7 +84,20 @@ namespace Oxygen
         public LauncherOptions()
         {
             MinecraftDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), ".minecraft");
+            BedrockDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Oxygen", "bedrock");
         }
+
+        /// <summary>基岩版（MCBE）独立安装目录（隔离版下载到此处）。</summary>
+        public string BedrockDirectory { get; set; }
+
+        /// <summary>基岩版版本清单地址；为空时使用内置默认地址。</summary>
+        public string BedrockManifestUrl { get; set; }
+
+        /// <summary>实例根目录（&lt;mc&gt;/Oxygen/instances）。</summary>
+        public string InstancesDir => Path.Combine(ConfigDir, "instances");
+
+        /// <summary>自动下载的 Java 运行时目录（&lt;mc&gt;/runtime）。</summary>
+        public string JavaInstallDir => RuntimesDir;
 
         public string VersionsDir => Path.Combine(MinecraftDirectory, "versions");
         public string LibrariesDir => Path.Combine(MinecraftDirectory, "libraries");

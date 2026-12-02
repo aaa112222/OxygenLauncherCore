@@ -12,21 +12,24 @@ namespace Oxygen.Authentication
     /// </summary>
     public static class XboxAuth
     {
-        private const string XblUrl = "https://user.auth.xboxlive.com/user/authenticate";
-        private const string XstsUrl = "https://xsts.auth.xboxlive.com/xsts/authorize";
-        private const string McLoginUrl = "https://api.minecraftservices.com/authentication/login_with_xbox";
-        private const string McProfileUrl = "https://api.minecraftservices.com/minecraft/profile";
+        /// <summary>用微软 access_token 换取一个完整的 Minecraft 账号（官方端点）。</summary>
+        public static Task<MinecraftAccount> LoginAsync(string msAccessToken, CancellationToken ct = default(CancellationToken))
+        {
+            return LoginAsync(msAccessToken, null, ct);
+        }
 
-        /// <summary>用微软 access_token 换取一个完整的 Minecraft 账号。</summary>
-        public static async Task<MinecraftAccount> LoginAsync(string msAccessToken, CancellationToken ct = default(CancellationToken))
+        /// <summary>用微软 access_token 换取一个完整的 Minecraft 账号（可指定认证中转端点）。</summary>
+        public static async Task<MinecraftAccount> LoginAsync(string msAccessToken, AuthEndpoints endpoints,
+            CancellationToken ct = default(CancellationToken))
         {
             if (string.IsNullOrWhiteSpace(msAccessToken))
                 throw new AuthException("missing_msa_token", "缺少微软访问令牌");
 
-            var xbl = await AuthenticateXblAsync(msAccessToken, ct).ConfigureAwait(false);
-            var xsts = await AuthorizeXstsAsync(xbl.Token, ct).ConfigureAwait(false);
-            var mc = await LoginMinecraftAsync(xsts.UserHash, xsts.Token, ct).ConfigureAwait(false);
-            var profile = await GetProfileAsync(mc.Token, ct).ConfigureAwait(false);
+            var ep = endpoints ?? AuthEndpoints.Default();
+            var xbl = await AuthenticateXblAsync(msAccessToken, ep, ct).ConfigureAwait(false);
+            var xsts = await AuthorizeXstsAsync(xbl.Token, ep, ct).ConfigureAwait(false);
+            var mc = await LoginMinecraftAsync(xsts.UserHash, xsts.Token, ep, ct).ConfigureAwait(false);
+            var profile = await GetProfileAsync(mc.Token, ep, ct).ConfigureAwait(false);
 
             return new MinecraftAccount
             {
@@ -67,7 +70,7 @@ namespace Oxygen.Authentication
             public string SkinUrl;
         }
 
-        private static async Task<XblResult> AuthenticateXblAsync(string msAccessToken, CancellationToken ct)
+        private static async Task<XblResult> AuthenticateXblAsync(string msAccessToken, AuthEndpoints ep, CancellationToken ct)
         {
             var payload = new Dictionary<string, object>
             {
@@ -83,7 +86,7 @@ namespace Oxygen.Authentication
                 { "TokenType", "JWT" }
             };
 
-            var json = await AuthHttp.PostJsonAsync(XblUrl, payload, null, ct).ConfigureAwait(false);
+            var json = await AuthHttp.PostJsonAsync(ep.Resolve(ep.XblUrl), payload, null, ct).ConfigureAwait(false);
             var token = (string)json["Token"];
             var uhs = FirstUserHash(json);
             if (string.IsNullOrEmpty(token) || string.IsNullOrEmpty(uhs))
@@ -91,7 +94,7 @@ namespace Oxygen.Authentication
             return new XblResult { Token = token, UserHash = uhs };
         }
 
-        private static async Task<XstsResult> AuthorizeXstsAsync(string xblToken, CancellationToken ct)
+        private static async Task<XstsResult> AuthorizeXstsAsync(string xblToken, AuthEndpoints ep, CancellationToken ct)
         {
             var payload = new Dictionary<string, object>
             {
@@ -102,14 +105,14 @@ namespace Oxygen.Authentication
                         { "UserTokens", new[] { xblToken } }
                     }
                 },
-                { "RelyingParty", "rp://api.minecraftservices.com/" },
+                { "RelyingParty", ep.JavaXstsRelyingParty },
                 { "TokenType", "JWT" }
             };
 
             JObject json;
             try
             {
-                json = await AuthHttp.PostJsonAsync(XstsUrl, payload, null, ct).ConfigureAwait(false);
+                json = await AuthHttp.PostJsonAsync(ep.Resolve(ep.XstsUrl), payload, null, ct).ConfigureAwait(false);
             }
             catch (AuthException ex)
             {
@@ -126,7 +129,7 @@ namespace Oxygen.Authentication
             return new XstsResult { Token = token, UserHash = uhs, Xuid = xuid };
         }
 
-        private static async Task<McToken> LoginMinecraftAsync(string userHash, string xstsToken, CancellationToken ct)
+        private static async Task<McToken> LoginMinecraftAsync(string userHash, string xstsToken, AuthEndpoints ep, CancellationToken ct)
         {
             var payload = new Dictionary<string, object>
             {
@@ -136,7 +139,7 @@ namespace Oxygen.Authentication
             JObject json;
             try
             {
-                json = await AuthHttp.PostJsonAsync(McLoginUrl, payload, null, ct).ConfigureAwait(false);
+                json = await AuthHttp.PostJsonAsync(ep.Resolve(ep.McLoginUrl), payload, null, ct).ConfigureAwait(false);
             }
             catch (AuthException ex)
             {
@@ -158,12 +161,12 @@ namespace Oxygen.Authentication
             };
         }
 
-        private static async Task<McProfile> GetProfileAsync(string mcToken, CancellationToken ct)
+        private static async Task<McProfile> GetProfileAsync(string mcToken, AuthEndpoints ep, CancellationToken ct)
         {
             JObject json;
             try
             {
-                json = await AuthHttp.GetJsonAsync(McProfileUrl, mcToken, ct).ConfigureAwait(false);
+                json = await AuthHttp.GetJsonAsync(ep.Resolve(ep.McProfileUrl), mcToken, ct).ConfigureAwait(false);
             }
             catch (AuthException ex)
             {

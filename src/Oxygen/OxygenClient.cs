@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Oxygen.Authentication;
@@ -22,11 +23,20 @@ namespace Oxygen
         public CurseForgeClient CurseForge { get; }
         public ModpackInstaller Modpacks { get; }
 
+        /// <summary>实例管理（每个实例独立的 Java、JVM 参数、环境变量）。</summary>
+        public InstanceManager Instances { get; }
+
+        /// <summary>Java 自动下载（官方 runtime 清单）。</summary>
+        public JavaInstaller Java { get; }
+
+        /// <summary>基岩版（MCBE）下载 / 认证 / 启动独立模块。</summary>
+        public Bedrock.BedrockClient Bedrock { get; }
+
         public OxygenClient(LauncherOptions options = null)
         {
             Options = options ?? new LauncherOptions();
 
-            // 读取 <mc>/Oxygen/config.json（Java 选择、版本隔离、下载源等用户偏好）。
+            // 读取 <mc>/Oxygen/config.json（Java 选择、版本隔离、下载源、代理等用户偏好）。
             // 显式传入的选项优先：只有未显式指定的项才会被配置覆盖。
             if (Options.UseConfigFile)
             {
@@ -34,11 +44,12 @@ namespace Oxygen
                 catch { /* 配置文件损坏或无权限时按默认值运行 */ }
             }
 
-            Downloader = new Downloader(Options.Mirror)
+            Downloader = new Downloader(Options.Mirror, 3, Options.Proxy)
             {
                 MaxConnectionsPerFile = Math.Max(1, Options.MaxDownloadThreads),
                 MaxParallelFiles = Math.Max(1, Options.MaxParallelDownloads)
             };
+            AuthHttp.Configure(Options.Proxy);
             Versions = new VersionResolver(Options, Downloader);
             Installer = new MinecraftInstaller(Options, Downloader);
             Launcher = new Launcher(Options);
@@ -47,6 +58,20 @@ namespace Oxygen
             CurseForge = new CurseForgeClient(Options, Downloader);
             Modpacks = new ModpackInstaller(Options, Downloader);
             Accounts = new AccountStore(Options.MinecraftDirectory);
+            Instances = new InstanceManager(Options);
+            Java = new JavaInstaller(Options, Downloader);
+            Bedrock = new Bedrock.BedrockClient(Options, Downloader);
+        }
+
+        /// <summary>当前生效的认证端点（含可选中转）。</summary>
+        public AuthEndpoints Endpoints
+        {
+            get
+            {
+                if (Options.AuthEndpoints != null) return Options.AuthEndpoints;
+                if (Config != null) return Config.BuildAuthEndpoints();
+                return AuthEndpoints.Default();
+            }
         }
 
         /// <summary>账号持久化存储（&lt;mc&gt;/Oxygen/accounts.json）。</summary>
@@ -84,7 +109,7 @@ namespace Oxygen
         /// </summary>
         public async Task<DeviceCodeChallenge> StartMicrosoftLoginAsync(CancellationToken ct = default(CancellationToken))
         {
-            var auth = new MicrosoftAuth(ResolveClientId());
+            var auth = new MicrosoftAuth(ResolveClientId(), Endpoints);
             return await auth.StartDeviceCodeAsync(ct).ConfigureAwait(false);
         }
 
@@ -94,9 +119,9 @@ namespace Oxygen
         {
             if (challenge == null) throw new ArgumentNullException(nameof(challenge));
 
-            var auth = new MicrosoftAuth(ResolveClientId());
+            var auth = new MicrosoftAuth(ResolveClientId(), Endpoints);
             var ms = await auth.WaitForTokenAsync(challenge, progress, ct).ConfigureAwait(false);
-            var account = await XboxAuth.LoginAsync(ms.AccessToken, ct).ConfigureAwait(false);
+            var account = await XboxAuth.LoginAsync(ms.AccessToken, Endpoints, ct).ConfigureAwait(false);
             account.RefreshToken = ms.RefreshToken;
             Adopt(account);
             return account;
@@ -125,9 +150,9 @@ namespace Oxygen
             if (string.IsNullOrEmpty(saved.RefreshToken))
                 throw new AuthException("no_refresh_token", "已保存账号缺少 refresh_token，请重新登录");
 
-            var auth = new MicrosoftAuth(ResolveClientId());
+            var auth = new MicrosoftAuth(ResolveClientId(), Endpoints);
             var ms = await auth.RefreshAsync(saved.RefreshToken, ct).ConfigureAwait(false);
-            var account = await XboxAuth.LoginAsync(ms.AccessToken, ct).ConfigureAwait(false);
+            var account = await XboxAuth.LoginAsync(ms.AccessToken, Endpoints, ct).ConfigureAwait(false);
             account.RefreshToken = ms.RefreshToken ?? saved.RefreshToken;
             Adopt(account);
             return account;
@@ -139,14 +164,14 @@ namespace Oxygen
         /// </summary>
         public RemoteConnectSession StartRemoteConnectLogin(bool openBrowser = true)
         {
-            return RemoteConnectLogin.Start(ResolveClientId(), openBrowser);
+            return RemoteConnectLogin.Start(ResolveClientId(), openBrowser, Endpoints);
         }
 
         /// <summary>第二步：把用户回填的回调地址（或授权码）换成账号，成功后落盘并设为当前账号。</summary>
         public async Task<MinecraftAccount> CompleteRemoteConnectLoginAsync(string codeOrUrl,
             CancellationToken ct = default(CancellationToken))
         {
-            var account = await RemoteConnectLogin.SignInAsync(ResolveClientId(), codeOrUrl, ct).ConfigureAwait(false);
+            var account = await RemoteConnectLogin.SignInAsync(ResolveClientId(), codeOrUrl, ct, Endpoints).ConfigureAwait(false);
             Adopt(account);
             return account;
         }
@@ -290,6 +315,54 @@ namespace Oxygen
             if (plan.Memory != null && plan.Memory.Notes.Count > 0)
                 progress?.Report("内存建议: " + plan.Memory.ToText());
             return Launcher.LaunchSession(plan);
+        }
+
+        /// <summary>
+        /// 启动前 Mod 预校验（扫描 mods 目录，检测缺失前置与 ID 冲突）。
+        /// 返回结果供前端展示；mode 为 Block 且存在错误时应中止启动。
+        /// </summary>
+        public ModPreflightResult PreflightMods(LaunchSettings settings)
+        {
+            if (settings == null) throw new ArgumentNullException(nameof(settings));
+            if (settings.PreflightMode == ModPreflightMode.Off) return new ModPreflightResult();
+            var gameDir = string.IsNullOrEmpty(settings.GameDirectory)
+                ? Options.GameDir(settings.VersionId)
+                : settings.GameDirectory;
+            return ModPreflight.Run(Options, gameDir);
+        }
+
+        /// <summary>按实例启动游戏：自动装配实例级 Java / JVM 参数 / 环境变量，并执行 Mod 预校验。</summary>
+        public async Task<GameSession> LaunchInstanceAsync(string instanceId, MinecraftAccount account = null,
+            bool downloadAssets = true, IProgress<string> progress = null,
+            CancellationToken ct = default(CancellationToken))
+        {
+            var instance = Instances.Get(instanceId);
+            if (instance == null) throw new ArgumentException("实例不存在: " + instanceId, nameof(instanceId));
+
+            var settings = instance.ToLaunchSettings(Options);
+            var acc = account ?? CurrentAccount;
+            if (acc != null)
+            {
+                settings.PlayerName = acc.Name;
+                settings.Uuid = acc.Uuid;
+                settings.AccessToken = acc.AccessToken;
+                settings.AuthXuid = acc.Xuid;
+                settings.UserType = acc.IsOffline ? "legacy" : "msa";
+                settings.ClientId = ResolveClientId();
+            }
+
+            if (settings.PreflightMode != ModPreflightMode.Off)
+            {
+                var preflight = ModPreflight.Run(Options, instance.EffectiveModsDir(Options), instance.Config.Loader);
+                if (preflight.Mods.Count > 0 || preflight.Issues.Count > 0)
+                    progress?.Report(preflight.ToText());
+                if (preflight.HasErrors && settings.PreflightMode == ModPreflightMode.Block)
+                    throw new IOException("Mod 预校验未通过，已阻止启动：\n" + preflight.ToText());
+            }
+
+            var session = await LaunchGameAsync(settings, downloadAssets, progress, ct).ConfigureAwait(false);
+            instance.MarkPlayed();
+            return session;
         }
     }
 }

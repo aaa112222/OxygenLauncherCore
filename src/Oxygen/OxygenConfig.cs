@@ -60,6 +60,33 @@ namespace Oxygen
         /// <summary>手动指定的最大堆内存（MB）；为空则按机器与模组数量自动计算。</summary>
         [JsonProperty("maxMemoryMb")] public int? MaxMemoryMb { get; set; }
 
+        /// <summary>网络代理模式：system（读取系统代理）| none（直连）| custom（自定义地址）。</summary>
+        [JsonProperty("proxyMode")] public string ProxyMode { get; set; } = "system";
+
+        /// <summary>自定义代理地址，如 http://127.0.0.1:7890。</summary>
+        [JsonProperty("proxyUrl")] public string ProxyUrl { get; set; }
+
+        /// <summary>代理用户名（可选）。</summary>
+        [JsonProperty("proxyUsername")] public string ProxyUsername { get; set; }
+
+        /// <summary>代理密码（可选）。</summary>
+        [JsonProperty("proxyPassword")] public string ProxyPassword { get; set; }
+
+        /// <summary>绕过代理的地址列表（分号分隔）。</summary>
+        [JsonProperty("proxyBypassList")] public string ProxyBypassList { get; set; }
+
+        /// <summary>认证接口中转地址（应对国内网络超时）；为空表示直连官方。</summary>
+        [JsonProperty("authRelayBase")] public string AuthRelayBase { get; set; }
+
+        /// <summary>中转改写方式：path（默认）| query。</summary>
+        [JsonProperty("authRelayMode")] public string AuthRelayMode { get; set; }
+
+        /// <summary>基岩版版本清单地址；为空使用内置默认。</summary>
+        [JsonProperty("bedrockManifestUrl")] public string BedrockManifestUrl { get; set; }
+
+        /// <summary>基岩版安装目录；为空使用默认（%LOCALAPPDATA%\Oxygen\bedrock）。</summary>
+        [JsonProperty("bedrockDirectory")] public string BedrockDirectory { get; set; }
+
         public static string PathFor(string minecraftDir)
         {
             return Path.Combine(minecraftDir ?? "", "Oxygen", FileName);
@@ -102,6 +129,7 @@ namespace Oxygen
         private void Normalize()
         {
             if (string.IsNullOrWhiteSpace(DownloadSource)) DownloadSource = "bmclapi";
+            if (string.IsNullOrWhiteSpace(ProxyMode)) ProxyMode = "system";
             if (CustomMirror == null) CustomMirror = new Dictionary<string, string>();
             if (JavaByVersion == null) JavaByVersion = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             if (MaxDownloadThreads.HasValue && MaxDownloadThreads.Value < 1) MaxDownloadThreads = 1;
@@ -146,6 +174,31 @@ namespace Oxygen
             }
         }
 
+        /// <summary>按配置生成代理设置。</summary>
+        public ProxySettings BuildProxy()
+        {
+            var mode = (ProxyMode ?? "system").Trim().ToLowerInvariant();
+            var p = new ProxySettings
+            {
+                Mode = mode,
+                Url = ProxyUrl,
+                Username = ProxyUsername,
+                Password = ProxyPassword,
+                BypassList = ProxyBypassList
+            };
+            if (mode == "custom" && string.IsNullOrWhiteSpace(ProxyUrl)) p.Mode = "system";
+            return p;
+        }
+
+        /// <summary>按配置生成认证端点（含可选中转）。</summary>
+        public AuthEndpoints BuildAuthEndpoints()
+        {
+            var ep = AuthEndpoints.Default();
+            if (!string.IsNullOrWhiteSpace(AuthRelayBase))
+                ep = ep.WithRelay(AuthRelayBase, string.IsNullOrWhiteSpace(AuthRelayMode) ? "path" : AuthRelayMode);
+            return ep;
+        }
+
         /// <summary>把配置应用到启动器选项；显式传入的选项优先（下载源、Java 路径、并发数）。</summary>
         public void ApplyTo(LauncherOptions options)
         {
@@ -153,6 +206,17 @@ namespace Oxygen
             options.Config = this;
 
             if (!options.MirrorSpecified) options.SetMirrorFromConfig(BuildMirror());
+
+            if (!options.ProxySpecified) options.SetProxyFromConfig(BuildProxy());
+
+            if (options.AuthEndpoints == null && !string.IsNullOrWhiteSpace(AuthRelayBase))
+                options.AuthEndpoints = BuildAuthEndpoints();
+
+            if (string.IsNullOrEmpty(options.BedrockDirectory) && !string.IsNullOrEmpty(BedrockDirectory))
+                options.BedrockDirectory = BedrockDirectory;
+
+            if (string.IsNullOrEmpty(options.BedrockManifestUrl) && !string.IsNullOrEmpty(BedrockManifestUrl))
+                options.BedrockManifestUrl = BedrockManifestUrl;
 
             if (string.IsNullOrEmpty(options.JavaExecutable) && !string.IsNullOrEmpty(JavaPath))
                 options.JavaExecutable = JavaPath;
@@ -191,6 +255,21 @@ namespace Oxygen
             cfg.MaxDownloadThreads = options.MaxDownloadThreads;
             cfg.MaxParallelDownloads = options.MaxParallelDownloads;
             cfg.VersionManifestUrl = options.VersionManifestUrl;
+            if (options.Proxy != null)
+            {
+                cfg.ProxyMode = options.Proxy.Mode;
+                cfg.ProxyUrl = options.Proxy.Url;
+                cfg.ProxyUsername = options.Proxy.Username;
+                cfg.ProxyPassword = options.Proxy.Password;
+                cfg.ProxyBypassList = options.Proxy.BypassList;
+            }
+            if (options.AuthEndpoints != null && !string.IsNullOrEmpty(options.AuthEndpoints.RelayBase))
+            {
+                cfg.AuthRelayBase = options.AuthEndpoints.RelayBase;
+                cfg.AuthRelayMode = options.AuthEndpoints.RelayMode;
+            }
+            cfg.BedrockDirectory = options.BedrockDirectory;
+            cfg.BedrockManifestUrl = options.BedrockManifestUrl;
             return cfg;
         }
 

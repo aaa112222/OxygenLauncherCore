@@ -6,6 +6,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Oxygen;
+using Oxygen.Bedrock;
 using Oxygen.Loaders;
 using Oxygen.Mods;
 
@@ -57,6 +58,18 @@ namespace Oxygen.Cli
             if (parsed.Has("--isolate")) options.VersionIsolation = true;
             if (parsed.Has("--no-config")) options.UseConfigFile = false;
             if (parsed.Has("--client-id")) options.AuthClientId = parsed.Get("--client-id");
+            if (parsed.Has("--proxy"))
+            {
+                var v = parsed.Get("--proxy");
+                options.Proxy = v.Equals("none", StringComparison.OrdinalIgnoreCase)
+                    ? ProxySettings.None()
+                    : v.Equals("system", StringComparison.OrdinalIgnoreCase)
+                        ? ProxySettings.System()
+                        : ProxySettings.Custom(v);
+            }
+            if (parsed.Has("--relay"))
+                options.AuthEndpoints = AuthEndpoints.Default().WithRelay(parsed.Get("--relay"),
+                    parsed.Get("--relay-mode") ?? "path");
 
             var client = new OxygenClient(options);
             var progress = new ConsoleProgress();
@@ -131,6 +144,26 @@ namespace Oxygen.Cli
 
                 case "download":
                     await DownloadAsync(client, parsed, progress, ct);
+                    break;
+
+                case "instance":
+                    await InstanceCommandAsync(client, parsed, progress, ct);
+                    break;
+
+                case "preflight":
+                    PreflightCommand(client, parsed);
+                    break;
+
+                case "java-download":
+                    await JavaDownloadAsync(client, parsed, progress, ct);
+                    break;
+
+                case "bedrock":
+                    await BedrockCommandAsync(client, parsed, progress, ct);
+                    break;
+
+                case "proxy":
+                    ProxyCommand(client, parsed);
                     break;
 
                 case "help":
@@ -260,6 +293,14 @@ namespace Oxygen.Cli
                 case "automemory": return cfg.AutoMemory?.ToString();
                 case "minmemorymb": return cfg.MinMemoryMb?.ToString();
                 case "maxmemorymb": return cfg.MaxMemoryMb?.ToString();
+                case "proxymode": return cfg.ProxyMode;
+                case "proxyurl": return cfg.ProxyUrl;
+                case "proxyusername": return cfg.ProxyUsername;
+                case "proxybypasslist": return cfg.ProxyBypassList;
+                case "authrelaybase": return cfg.AuthRelayBase;
+                case "authrelaymode": return cfg.AuthRelayMode;
+                case "bedrockmanifesturl": return cfg.BedrockManifestUrl;
+                case "bedrockdirectory": return cfg.BedrockDirectory;
                 case "custommirror": return cfg.CustomMirror == null || cfg.CustomMirror.Count == 0
                         ? null : Newtonsoft.Json.JsonConvert.SerializeObject(cfg.CustomMirror);
                 default: return null;
@@ -326,6 +367,30 @@ namespace Oxygen.Cli
                         cfg.MaxMemoryMb = int.TryParse(v, out n) && n > 0 ? n : (int?)null;
                         return true;
                     }
+                case "proxymode":
+                    cfg.ProxyMode = string.IsNullOrEmpty(v) ? "system" : v.Trim().ToLowerInvariant();
+                    return true;
+                case "proxyurl":
+                    cfg.ProxyUrl = string.IsNullOrEmpty(v) ? null : v;
+                    return true;
+                case "proxyusername":
+                    cfg.ProxyUsername = string.IsNullOrEmpty(v) ? null : v;
+                    return true;
+                case "proxybypasslist":
+                    cfg.ProxyBypassList = string.IsNullOrEmpty(v) ? null : v;
+                    return true;
+                case "authrelaybase":
+                    cfg.AuthRelayBase = string.IsNullOrEmpty(v) ? null : v;
+                    return true;
+                case "authrelaymode":
+                    cfg.AuthRelayMode = string.IsNullOrEmpty(v) ? null : v.Trim().ToLowerInvariant();
+                    return true;
+                case "bedrockmanifesturl":
+                    cfg.BedrockManifestUrl = string.IsNullOrEmpty(v) ? null : v;
+                    return true;
+                case "bedrockdirectory":
+                    cfg.BedrockDirectory = string.IsNullOrEmpty(v) ? null : v;
+                    return true;
                 case "custommirror":
                     {
                         // 用法: config set customMirror https://host=https://mirror
@@ -686,9 +751,271 @@ namespace Oxygen.Cli
             Console.WriteLine("已下载: " + dest);
         }
 
+        private static async Task InstanceCommandAsync(OxygenClient client, ArgSet a, IProgress<string> p, CancellationToken ct)
+        {
+            var sub = (a.Positional(0) ?? "list").ToLowerInvariant();
+            switch (sub)
+            {
+                case "list":
+                    {
+                        var list = client.Instances.List();
+                        if (list.Count == 0) { Console.WriteLine("暂无实例（instance create <名称> <版本>）"); break; }
+                        Console.WriteLine("共 " + list.Count + " 个实例:");
+                        foreach (var inst in list)
+                        {
+                            var last = inst.Config.LastPlayed.HasValue
+                                ? inst.Config.LastPlayed.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm")
+                                : "从未";
+                            Console.WriteLine("  " + inst.Id + "  [" + inst.Config.VersionId + "/" + inst.Config.Loader +
+                                              "]  Java: " + (inst.Config.JavaPath ?? "自动") +
+                                              "  上次游玩: " + last);
+                        }
+                        break;
+                    }
+
+                case "create":
+                    {
+                        var name = a.Positional(1) ?? a.Required(1, "instance create <名称> <版本> [--loader fabric] [--loader-version x]");
+                        var version = a.Required(2, "instance create <名称> <版本>");
+                        var inst = client.Instances.Create(name, version, a.Get("--loader") ?? "vanilla", a.Get("--loader-version"));
+                        Console.WriteLine("已创建实例: " + inst.Id + "（目录 " + inst.Directory + "）");
+                        break;
+                    }
+
+                case "delete":
+                    {
+                        var id = a.Required(1, "instance delete <id>");
+                        Console.WriteLine(client.Instances.Delete(id) ? "已删除实例 " + id : "删除失败或实例不存在: " + id);
+                        break;
+                    }
+
+                case "duplicate":
+                    {
+                        var id = a.Required(1, "instance duplicate <id> [新名称]");
+                        var inst = client.Instances.Duplicate(id, a.Positional(2));
+                        Console.WriteLine("已复制为实例: " + inst.Id);
+                        break;
+                    }
+
+                case "info":
+                    {
+                        var id = a.Required(1, "instance info <id>");
+                        var inst = client.Instances.Get(id);
+                        if (inst == null) { Console.Error.WriteLine("实例不存在: " + id); break; }
+                        Console.WriteLine("实例 " + inst.Id + "（" + inst.Name + "）");
+                        Console.WriteLine("  版本: " + inst.Config.VersionId + "  加载器: " + inst.Config.Loader + " " + inst.Config.LoaderVersion);
+                        Console.WriteLine("  Java: " + (inst.Config.JavaPath ?? "自动探测"));
+                        Console.WriteLine("  JVM 参数: " + (inst.Config.JvmArgs ?? "(空)"));
+                        Console.WriteLine("  环境变量: " + (inst.Config.Environment == null || inst.Config.Environment.Count == 0
+                            ? "(空)" : string.Join(", ", inst.Config.Environment.Select(kv => kv.Key + "=" + kv.Value))));
+                        Console.WriteLine("  内存: " + (inst.Config.MaxMemoryMb > 0 ? inst.Config.MaxMemoryMb + " MB" : "自动"));
+                        Console.WriteLine("  目录: " + inst.Directory);
+                        break;
+                    }
+
+                case "set":
+                    {
+                        var id = a.Required(1, "instance set <id> <key> <value>");
+                        var key = a.Required(2, "instance set <id> <key> <value>");
+                        var value = a.Required(3, "instance set <id> <key> <value>");
+                        var inst = client.Instances.Get(id);
+                        if (inst == null) { Console.Error.WriteLine("实例不存在: " + id); break; }
+                        switch (key.ToLowerInvariant())
+                        {
+                            case "java": inst.Config.JavaPath = value; break;
+                            case "jvmargs": inst.Config.JvmArgs = value; break;
+                            case "gameargs": inst.Config.GameArgs = value; break;
+                            case "maxmemory": inst.Config.MaxMemoryMb = int.Parse(value); break;
+                            case "minmemory": inst.Config.MinMemoryMb = int.Parse(value); break;
+                            case "preflight": inst.Config.Preflight = value; break;
+                            case "loader": inst.Config.Loader = value; break;
+                            case "loader-version": inst.Config.LoaderVersion = value; break;
+                            case "env":
+                                {
+                                    var parts = value.Split(new[] { '=' }, 2);
+                                    if (parts.Length != 2) { Console.Error.WriteLine("env 格式应为 KEY=VALUE"); break; }
+                                    if (inst.Config.Environment == null) inst.Config.Environment = new Dictionary<string, string>();
+                                    inst.Config.Environment[parts[0]] = parts[1];
+                                    break;
+                                }
+                            case "unset-env":
+                                if (inst.Config.Environment != null) inst.Config.Environment.Remove(value);
+                                break;
+                            default:
+                                Console.Error.WriteLine("未知键: " + key + "（可用 java/jvmargs/gameargs/maxmemory/minmemory/preflight/loader/loader-version/env/unset-env）");
+                                break;
+                        }
+                        inst.Save();
+                        Console.WriteLine("已更新实例 " + id);
+                        break;
+                    }
+
+                case "launch":
+                    {
+                        var id = a.Required(1, "instance launch <id>");
+                        var session = await client.LaunchInstanceAsync(id, null, !a.Has("--no-assets"), p, ct).ConfigureAwait(false);
+                        Console.WriteLine("已启动，退出码 " + session.ExitCode + "，日志: " + session.LogPath);
+                        break;
+                    }
+
+                default:
+                    Console.Error.WriteLine("未知子命令: instance " + sub);
+                    break;
+            }
+        }
+
+        private static void PreflightCommand(OxygenClient client, ArgSet a)
+        {
+            var target = a.Positional(0);
+            if (string.IsNullOrEmpty(target))
+            {
+                Console.Error.WriteLine("用法: preflight <实例id | 游戏目录>");
+                return;
+            }
+            var inst = client.Instances.Get(target);
+            var result = inst != null
+                ? ModPreflight.Run(client.Options, inst.EffectiveModsDir(client.Options), inst.Config.Loader)
+                : ModPreflight.Run(client.Options, target);
+            Console.WriteLine(result.ToText());
+        }
+
+        private static async Task JavaDownloadAsync(OxygenClient client, ArgSet a, IProgress<string> p, CancellationToken ct)
+        {
+            var major = a.Int("--major", 0);
+            if (major <= 0)
+            {
+                var arg = a.Positional(0);
+                int.TryParse(arg, out major);
+            }
+            if (major <= 0)
+            {
+                Console.Error.WriteLine("用法: java-download --major 21（或 java-download 21）");
+                return;
+            }
+            var result = await client.Java.EnsureAsync(major, p, ct).ConfigureAwait(false);
+            Console.WriteLine(result.ToText());
+        }
+
+        private static async Task BedrockCommandAsync(OxygenClient client, ArgSet a, IProgress<string> p, CancellationToken ct)
+        {
+            var sub = (a.Positional(0) ?? "list").ToLowerInvariant();
+            switch (sub)
+            {
+                case "list":
+                    {
+                        var manifest = await client.Bedrock.GetManifestAsync(p, ct).ConfigureAwait(false);
+                        Console.WriteLine("基岩版清单: " + manifest.Versions.Count + " 个版本，最新正式版 " + (manifest.LatestRelease ?? "?"));
+                        foreach (var v in manifest.Versions.Take(20))
+                            Console.WriteLine("  " + v.Version + "  " + v.Type);
+                        break;
+                    }
+
+                case "install":
+                    {
+                        var ver = a.Required(1, "bedrock install <版本号>");
+                        var installed = await client.Bedrock.InstallByVersionAsync(ver, p, ct).ConfigureAwait(false);
+                        Console.WriteLine("已安装基岩版 " + installed.Version + " 到 " + installed.InstallDirectory);
+                        break;
+                    }
+
+                case "import-store":
+                    {
+                        var dir = a.Required(1, "bedrock import-store <商店版安装目录> [版本号]");
+                        var imported = client.Bedrock.ImportStore(dir, a.Positional(2));
+                        Console.WriteLine("已导入商店版 " + imported.Version + "：" + imported.InstallDirectory);
+                        break;
+                    }
+
+                case "detect":
+                    {
+                        var list = client.Bedrock.DetectStoreInstallations();
+                        if (list.Count == 0)
+                        {
+                            Console.WriteLine("未扫描到商店版（WindowsApps 通常禁止枚举）。");
+                            Console.WriteLine("可手动指定路径: bedrock import-store \"C:\\Program Files\\WindowsApps\\Microsoft.MinecraftUWP_...\"");
+                            break;
+                        }
+                        foreach (var v in list)
+                            Console.WriteLine("  发现商店版 " + v.Version + "  " + v.InstallDirectory);
+                        break;
+                    }
+
+                case "install-package":
+                    {
+                        var path = a.Required(1, "bedrock install-package <本地 .msix/.appx/.msixbundle/.zip> [版本号]");
+                        var installed = client.Bedrock.InstallFromPackage(path, a.Positional(2), p);
+                        Console.WriteLine("已安装基岩版 " + installed.Version + " 到 " + installed.InstallDirectory);
+                        break;
+                    }
+
+                case "install-url":
+                    {
+                        var url = a.Required(1, "bedrock install-url <安装包直链> [版本号]");
+                        var installed = await client.Bedrock.InstallFromUrlAsync(url, a.Positional(2), a.Get("--sha256"), p, ct)
+                            .ConfigureAwait(false);
+                        Console.WriteLine("已安装基岩版 " + installed.Version + " 到 " + installed.InstallDirectory);
+                        break;
+                    }
+
+                case "installed":
+                    {
+                        var list = client.Bedrock.ListInstalled();
+                        if (list.Count == 0) { Console.WriteLine("暂无已安装的基岩版"); break; }
+                        foreach (var v in list)
+                            Console.WriteLine("  " + v.Version + "  " + v.Type + (v.FromStore ? "（商店版）" : "") + "  " + v.InstallDirectory);
+                        break;
+                    }
+
+                case "login":
+                    {
+                        var token = a.Get("--msa-token");
+                        if (string.IsNullOrEmpty(token))
+                        {
+                            Console.Error.WriteLine("需要 --msa-token <微软访问令牌>（先用 Java 版 login 获取，再传入）");
+                            break;
+                        }
+                        var cred = await client.Bedrock.LoginAsync(token, null, ct).ConfigureAwait(false);
+                        Console.WriteLine(cred.ToText());
+                        break;
+                    }
+
+                case "launch":
+                    {
+                        var ver = a.Required(1, "bedrock launch <版本号> [--silent]");
+                        var list = client.Bedrock.ListInstalled();
+                        var target = list.Find(v => string.Equals(v.Version, ver, StringComparison.OrdinalIgnoreCase));
+                        if (target == null) { Console.Error.WriteLine("未安装基岩版 " + ver); break; }
+                        var session = client.Bedrock.Launch(target, new BedrockLaunchSettings { Silent = a.Has("--silent") });
+                        var diag = await session.ExitTask.ConfigureAwait(false);
+                        Console.WriteLine(diag.ToText());
+                        break;
+                    }
+
+                case "crash":
+                    {
+                        Console.WriteLine(client.Bedrock.AnalyzeLastCrash().ToText());
+                        break;
+                    }
+
+                default:
+                    Console.Error.WriteLine("未知子命令: bedrock " + sub);
+                    break;
+            }
+        }
+
+        private static void ProxyCommand(OxygenClient client, ArgSet a)
+        {
+            var proxy = client.Options.Proxy;
+            var detected = ProxySettings.DetectSystemProxy();
+            Console.WriteLine("当前代理模式: " + (proxy?.Mode ?? "system"));
+            Console.WriteLine("生效情况: " + (proxy?.ToText() ?? "系统代理"));
+            Console.WriteLine("系统检测: " + (detected ?? "未检测到系统代理"));
+            Console.WriteLine("认证端点: " + client.Endpoints.ToText());
+        }
+
         private static readonly HashSet<string> BoolFlags = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "--no-assets", "--isolate", "--demo", "--no-config", "--help"
+            "--no-assets", "--isolate", "--demo", "--no-config", "--help", "--silent"
         };
 
         private static ArgSet ParseArgs(string[] args)
@@ -764,6 +1091,22 @@ namespace Oxygen.Cli
             Console.WriteLine("  curseforge install <modId> <fileId>  下载（同上，Key 取自环境变量）");
             Console.WriteLine("  modpack <file.mrpack|zip>            解包安装整合包 (--instance <dir>)");
             Console.WriteLine("  download <url> <dest>                下载任意文件");
+            Console.WriteLine("  instance list|create|delete|duplicate|info|set|launch");
+            Console.WriteLine("      instance create <名称> <版本> [--loader fabric] [--loader-version x]");
+            Console.WriteLine("      instance set <id> java <java路径>          实例专属 Java");
+            Console.WriteLine("      instance set <id> jvmargs <参数>           实例专属 JVM 参数");
+            Console.WriteLine("      instance set <id> env KEY=VALUE            实例专属环境变量");
+            Console.WriteLine("      instance launch <id>                       按实例配置启动");
+            Console.WriteLine("  preflight <实例id | 游戏目录>        启动前 Mod 预校验（缺失前置 / ID 冲突）");
+            Console.WriteLine("  java-download <主版本>               自动下载官方 Java 运行时到 runtime/");
+            Console.WriteLine("  bedrock list|install|import-store|detect|install-package|install-url|installed|login|launch|crash");
+            Console.WriteLine("      bedrock install <版本号>           从清单下载隔离版");
+            Console.WriteLine("      bedrock install-package <文件> [版本]  从本地 .msix/.appx/.msixbundle/.zip 安装（无需商店）");
+            Console.WriteLine("      bedrock install-url <直链> [版本]      从安装包直链安装（无需商店）");
+            Console.WriteLine("      bedrock detect                     自动扫描 WindowsApps 中的商店版");
+            Console.WriteLine("      bedrock import-store <目录> [版本] 导入商店版（只登记路径）");
+            Console.WriteLine("      bedrock launch <版本号> [--silent] 启动基岩版并解析崩溃日志");
+            Console.WriteLine("  proxy                                显示当前代理与认证中转状态");
             Console.WriteLine("  java [mcVersion]                     列出本机 Java 并显示自动选择结果");
             Console.WriteLine("  config show|path|get|set|reset       读写 <mc>/Oxygen/config.json");
             Console.WriteLine("      config set downloadSource official         改用 Mojang 官方源（海外）");
@@ -789,6 +1132,8 @@ namespace Oxygen.Cli
             Console.WriteLine("  --player <n>   --uuid <u>  --ram <mb>  --width <w> --height <h>");
             Console.WriteLine("  --account      启动时使用已保存账号（静默登录后自动填充 uuid/token）");
             Console.WriteLine("  --client-id <id>  本次运行使用的 Azure 应用 client_id（覆盖配置文件）");
+            Console.WriteLine("  --proxy <url|system|none>  网络代理（custom 时填 http://127.0.0.1:7890）");
+            Console.WriteLine("  --relay <base> --relay-mode path|query  认证接口中转地址");
             Console.WriteLine("  CurseForge API Key：配置文件 curseForgeApiKey 或环境变量 CURSEFORGE_API_KEY（不硬编码）");
         }
     }

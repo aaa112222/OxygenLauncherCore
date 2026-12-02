@@ -25,6 +25,35 @@ namespace Oxygen
         public string ExtraJvmArgs { get; set; }
         public string ExtraGameArgs { get; set; }
         public bool Demo { get; set; }
+
+        /// <summary>实例专属的游戏目录；为 null 时使用全局（或版本隔离）目录。</summary>
+        public string GameDirectory { get; set; }
+
+        /// <summary>实例专属的 Java 路径；为 null 时按版本自动探测。</summary>
+        public string JavaExecutable { get; set; }
+
+        /// <summary>实例专属的环境变量（写入游戏进程）。</summary>
+        public Dictionary<string, string> Environment { get; set; }
+
+        /// <summary>所属实例 id（仅用于展示与诊断，可为 null）。</summary>
+        public string InstanceId { get; set; }
+
+        /// <summary>启动前 Mod 预校验模式：off / warn / block。默认 warn。</summary>
+        public ModPreflightMode PreflightMode { get; set; } = ModPreflightMode.Warn;
+
+        /// <summary>正版账号附加参数（auth_xuid / user_type 等）；为 null 时按离线默认。</summary>
+        public string AuthXuid { get; set; }
+        public string UserType { get; set; }
+        public string UserProperties { get; set; }
+        public string ClientId { get; set; }
+    }
+
+    /// <summary>Mod 预校验策略。</summary>
+    public enum ModPreflightMode
+    {
+        Off = 0,
+        Warn = 1,
+        Block = 2
     }
 
     public class LaunchPlan
@@ -39,6 +68,9 @@ namespace Oxygen
         public int MinMemoryMb { get; set; }
         public int MaxMemoryMb { get; set; }
         public MemoryRecommendation Memory { get; set; }
+
+        /// <summary>实例专属环境变量（可为 null）。</summary>
+        public Dictionary<string, string> Environment { get; set; }
 
         public string ToCommandLine()
         {
@@ -73,11 +105,14 @@ namespace Oxygen
 
         public LaunchPlan BuildPlan(MinecraftVersion version, InstallResult install, LaunchSettings settings)
         {
-            var javaExecutable = ResolveJava(version);
+            var javaExecutable = ResolveJava(version, settings);
             var memory = ResolveMemory(version.Id, javaExecutable, settings);
             LastMemory = memory;
             var nativesDir = install.NativesDir;
-            var gameDir = _options.GameDir(version.Id);
+            var gameDir = string.IsNullOrEmpty(settings.GameDirectory)
+                ? _options.GameDir(version.Id)
+                : settings.GameDirectory;
+            Util.EnsureDirectory(gameDir);
 
             var classPath = install.ClassPathJars;
             if (install.ClientJarPath != null) classPath.Add(install.ClientJarPath);
@@ -93,10 +128,10 @@ namespace Oxygen
                 ["auth_uuid"] = settings.Uuid,
                 ["auth_access_token"] = settings.AccessToken,
                 ["auth_session"] = settings.AccessToken,
-                ["clientid"] = "",
-                ["auth_xuid"] = "",
-                ["user_type"] = "msa",
-                ["user_properties"] = "{}",
+                ["clientid"] = settings.ClientId ?? "",
+                ["auth_xuid"] = settings.AuthXuid ?? "",
+                ["user_type"] = string.IsNullOrEmpty(settings.UserType) ? "msa" : settings.UserType,
+                ["user_properties"] = string.IsNullOrEmpty(settings.UserProperties) ? "{}" : settings.UserProperties,
                 ["version_type"] = version.Type ?? "release",
                 ["natives_directory"] = nativesDir,
                 ["launcher_name"] = LauncherName,
@@ -173,7 +208,8 @@ namespace Oxygen
                 ClassPath = cp,
                 MinMemoryMb = memory.MinMb,
                 MaxMemoryMb = memory.MaxMb,
-                Memory = memory
+                Memory = memory,
+                Environment = settings.Environment
             };
         }
 
@@ -220,6 +256,14 @@ namespace Oxygen
             argsList.Add(plan.MainClass);
             argsList.AddRange(plan.GameArgs);
             psi.Arguments = Util.BuildArgs(argsList);
+            if (plan.Environment != null)
+            {
+                foreach (var kv in plan.Environment)
+                {
+                    if (string.IsNullOrEmpty(kv.Key)) continue;
+                    psi.EnvironmentVariables[kv.Key] = kv.Value ?? "";
+                }
+            }
             return psi;
         }
 
@@ -286,8 +330,28 @@ namespace Oxygen
             return list;
         }
 
-        private string ResolveJava(MinecraftVersion version)
+        private string ResolveJava(MinecraftVersion version, LaunchSettings settings)
         {
+            var explicitJava = settings?.JavaExecutable;
+            if (string.IsNullOrWhiteSpace(explicitJava) && settings != null && _options.Config != null)
+                explicitJava = _options.Config.GetJavaForVersion(version.Id);
+
+            if (!string.IsNullOrWhiteSpace(explicitJava) && File.Exists(explicitJava))
+            {
+                LastJavaSelection = new JavaResolver.JavaSelection
+                {
+                    Runtime = new JavaResolver.JavaRuntime
+                    {
+                        Executable = explicitJava,
+                        MajorVersion = JavaResolver.ProbeMajor(explicitJava)
+                    },
+                    RequiredMajor = version.JavaVersion?.MajorVersion ?? 0,
+                    Source = "instance",
+                    Warning = null
+                };
+                return explicitJava;
+            }
+
             LastJavaSelection = JavaResolver.Select(_options, version.JavaVersion, version.Id);
             if (!string.IsNullOrEmpty(LastJavaSelection.Warning))
                 Console.WriteLine("[Java] " + LastJavaSelection.Warning);
