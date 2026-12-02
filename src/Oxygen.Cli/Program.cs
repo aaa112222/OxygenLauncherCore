@@ -231,7 +231,7 @@ namespace Oxygen.Cli
 
                 if (!SetConfigValue(cfg, key, value))
                     throw new ArgumentException("未知配置项: " + key +
-                        "（可用: downloadSource, customMirror, versionIsolation, javaPath, javaByVersion, javaMajor, curseForgeApiKey, maxDownloadThreads, maxParallelDownloads, versionManifestUrl, autoMemory, minMemoryMb, maxMemoryMb）");
+                        "（可用: downloadSource, customMirror, versionIsolation, javaPath, javaByVersion, javaMajor, curseForgeApiKey, authClientId, maxDownloadThreads, maxParallelDownloads, versionManifestUrl, autoMemory, minMemoryMb, maxMemoryMb）");
 
                 cfg.Save(client.Options.MinecraftDirectory);
                 Console.WriteLine("已保存 " + key + " = " + (ConfigValue(cfg, key) ?? "(空)"));
@@ -253,6 +253,7 @@ namespace Oxygen.Cli
                         ? null : Newtonsoft.Json.JsonConvert.SerializeObject(cfg.JavaByVersion);
                 case "javamajor": return cfg.JavaMajor?.ToString();
                 case "curseforgeapikey": return cfg.CurseForgeApiKey;
+                case "authclientid": return cfg.AuthClientId;
                 case "maxdownloadthreads": return cfg.MaxDownloadThreads?.ToString();
                 case "maxparalleldownloads": return cfg.MaxParallelDownloads?.ToString();
                 case "versionmanifesturl": return cfg.VersionManifestUrl;
@@ -289,6 +290,9 @@ namespace Oxygen.Cli
                     }
                 case "curseforgeapikey":
                     cfg.CurseForgeApiKey = string.IsNullOrEmpty(v) ? null : v;
+                    return true;
+                case "authclientid":
+                    cfg.AuthClientId = string.IsNullOrEmpty(v) ? null : v;
                     return true;
                 case "maxdownloadthreads":
                     {
