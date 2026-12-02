@@ -1,0 +1,25 @@
+# 构建产物
+bin/
+obj/
+*.dll
+*.pdb
+*.exe
+*.cache
+
+# IDE
+.vs/
+.vscode/
+*.user
+*.suo
+*.DotSettings.user
+
+# 测试用 .minecraft（体积巨大，不入库）
+.testmc/
+
+# 安装器日志
+*.jar.log
+
+# 本地配置与临时文件
+*.local.json
+nupkg/
+*.nupkg

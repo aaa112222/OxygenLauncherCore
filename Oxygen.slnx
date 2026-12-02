@@ -1,0 +1,6 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Oxygen.Cli/Oxygen.Cli.csproj" />
+    <Project Path="src/Oxygen/Oxygen.csproj" />
+  </Folder>
+</Solution>

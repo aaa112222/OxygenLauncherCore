@@ -1,0 +1,299 @@
+# Oxygen Launcher Core
+
+Minecraft Java 版启动器核心库（.NET Framework 4.8）。目标只有一个：**客户端只需要写前端交互页面和少量与 core 的交互**。
+
+安装、启动、内存分配、崩溃诊断、模组/光影/材质/整合包拉取全部由核心完成，并且所有结果都是结构化对象，可直接 JSON 序列化丢给前端展示。
+
+---
+
+## 特性
+
+| 能力 | 说明 |
+|---|---|
+| 原版安装 | 版本清单解析、继承链合并、libraries/natives/assets 下载，支持 BMCLAPI 镜像与并发分块下载 |
+| 加载器 | Fabric / Quilt / Forge / NeoForge / OptiFine 一键安装，自动生成可启动版本 |
+| 启动 | 规则（rules）求值、参数模板替换、`${...}` 占位符、日志配置注入、版本隔离 |
+| 内存自动分配 | 按物理内存 + Java 32/64 位 + 游戏版本 + 模组数量自动给出 `-Xms/-Xmx` |
+| 崩溃诊断 | 日志/崩溃报告正则规则库，输出原因 + 解决方案 + 日志证据 + 置信度 |
+| 内容拉取 | Modrinth 搜索/详情/版本/下载，CurseForge 搜索/下载 |
+| 整合包 | `.mrpack`（Modrinth）与 `.zip`（CurseForge）解包安装，自动识别加载器与游戏版本 |
+| 配置 | `<mc>/Oxygen/config.json`，Java 选择、版本隔离、下载源、内存上限等 |
+
+核心**不硬编码任何密钥**：CurseForge API Key 只从配置文件或环境变量 `CURSEFORGE_API_KEY` 读取。
+
+---
+
+## 构建
+
+```powershell
+dotnet build src/Oxygen.Cli/Oxygen.Cli.csproj -c Release
+```
+
+产物：
+
+- `src/Oxygen/bin/Release/net48/Oxygen.dll` —— 核心库
+- `src/Oxygen.Cli/bin/Release/net48/Oxygen.Cli.exe` —— 命令行工具（也可当作调试/验收工具）
+
+依赖仅 `Newtonsoft.Json`。
+
+---
+
+## 快速上手（C#）
+
+```csharp
+using Oxygen;
+
+var client = new OxygenClient(new LauncherOptions
+{
+    MinecraftDirectory = @"D:\Game\.minecraft",
+    // JavaExecutable = @"C:\Java\jdk17\bin\javaw.exe", // 不填则自动探测
+});
+
+// 1. 安装原版
+await client.InstallAsync("1.20.1", downloadAssets: true, progress);
+
+// 2. 安装加载器（可选）
+var versionId = await client.Loaders.InstallAsync(LoaderType.Forge, "1.20.1", "47.2.0", progress);
+
+// 3. 查内存建议（给设置页的滑块用）
+var mem = client.RecommendMemory(versionId);   // mem.MinMb / mem.MaxMb / mem.JvmArgs / mem.Explanation
+
+// 4. 启动并拿到可监控会话
+var session = await client.LaunchGameAsync(new LaunchSettings
+{
+    VersionId = versionId,
+    PlayerName = "Steve",
+    MinMemoryMb = mem.MinMb,
+    MaxMemoryMb = mem.MaxMb,
+});
+
+session.OutputReceived += line => Console.WriteLine(line);
+var report = await session.ExitTask;          // 退出后自动诊断
+if (report.Crashed) Console.WriteLine(report.Diagnosis.ToText());
+```
+
+### 启动失败也要能诊断
+
+```csharp
+try
+{
+    await client.LaunchAsync(settings, true, progress);
+}
+catch (Exception ex)
+{
+    var diag = client.Explain(ex, settings.VersionId);  // 统一转成 DiagnosisResult
+    Console.WriteLine(diag.ToText());
+}
+```
+
+---
+
+## 内存自动分配
+
+`MemoryAdvisor` 综合考虑：
+
+- 物理内存总量与可用量（Windows `GlobalMemoryStatusEx` / Linux `/proc/meminfo`）
+- Java 位数（32 位堆上限约 1G，64 位才放开）
+- 游戏版本所需 Java 主版本
+- 模组数量（越多越往上加）
+
+返回 [MemoryRecommendation](file:///d:/新建文件夹/net48launchercore/src/Oxygen/MemoryAdvisor.cs#L12-L30)：
+
+```json
+{
+  "MinMb": 2048,
+  "MaxMb": 6144,
+  "TotalPhysicalMb": 16384,
+  "AvailablePhysicalMb": 9000,
+  "JavaBitness": 64,
+  "ModCount": 120,
+  "RequiredJava": 17,
+  "JvmArgs": "-Xms2048M -Xmx6144M",
+  "Explanation": "...",
+  "Notes": ["..."]
+}
+```
+
+配置文件中 `autoMemory=false` 时按保守上限处理；`minMemoryMb` / `maxMemoryMb` 可强制覆盖自动结果。
+
+---
+
+## 崩溃诊断
+
+[CrashAnalyzer](file:///d:/新建文件夹/net48launchercore/src/Oxygen/Diagnostics/CrashAnalyzer.cs) 基于日志行正则规则库，按优先级命中，覆盖：
+
+- Java 版本不匹配（`UnsupportedClassVersionError`、`requires Java 17` 等）
+- 内存不足（`OutOfMemoryError`、`Java heap space`、`GC overhead`）
+- 模组冲突（`Duplicate mods`、`Mod file ... is missing`、mixin 冲突）
+- 缺失前置（`Missing or unsupported mandatory dependencies`、`requires ... which is missing`）
+- 图形驱动 / OpenGL、资源包错误、Forge/NeoForge 安装损坏等
+
+输出 [DiagnosisResult](file:///d:/新建文件夹/net48launchercore/src/Oxygen/Diagnostics/DiagnosisResult.cs#L8-L46)，可直接序列化：
+
+```json
+{
+  "RuleId": "java_mismatch",
+  "Category": "java_mismatch",
+  "Title": "Java 版本不匹配",
+  "Cause": "游戏需要 Java 17，当前为 Java 8",
+  "Solutions": ["安装并选择 Java 17", "在配置中设置 javaMajor=17"],
+  "Evidence": ["java.lang.UnsupportedClassVersionError: ..."],
+  "Confidence": "high",
+  "Matched": true,
+  "LogPath": "...\\logs\\oxygen-2026-12-02.log",
+  "ReportPath": "...\\Oxygen\\reports\\crash-....txt",
+  "ShareHint": "如需寻求帮助，请发送游戏运行日志文件（Oxygen 报告中包含完整日志），不要只发送窗口截图——截图无法定位问题。"
+}
+```
+
+**未命中任何特征时**也会输出可执行的排查路径（`Title` 为「未知原因导致崩溃」，但仍有 `Cause`、`Solutions` 与证据），并且**所有结果都携带 `ShareHint`**：求助必须发送日志，不接受只发窗口截图。
+
+配套 API：
+
+- `client.AnalyzeLastCrash(versionId)` —— 分析上次运行留下的 `latest.log` / `crash-reports`
+- `client.ExportLastCrashReport(versionId)` —— 导出可整体分享的诊断报告，返回文件路径
+- `client.Explain(ex, versionId)` —— 把启动前异常转成统一诊断结果
+
+---
+
+## 模组 / 光影 / 材质 / 整合包
+
+[ModrinthClient](file:///d:/新建文件夹/net48launchercore/src/Oxygen/Mods/ModrinthClient.cs) 无需 API Key。
+
+### 搜索
+
+```csharp
+var hits = await client.Modrinth.SearchAsync(
+    query: "sodium",
+    projectType: "mod",                        // mod | shader | resourcepack | modpack | datapack
+    loaders: new[] { "fabric" },               // fabric/forge/neoforge/quilt/iris/optifine
+    gameVersions: new[] { "1.20.1" },
+    sortBy: "downloads",                       // relevance | downloads | follows | newest | updated
+    offset: 0, limit: 20, ct);
+```
+
+每个 `ModrinthProject` 都带齐展示字段：`Title`、`Description`（简介）、`VersionRangeShort`、`Loaders`、`IconUrl`、`PublishedText`、`Downloads`。
+
+### 详情（详情页一次拿全）
+
+```csharp
+var info = await client.Modrinth.GetProjectInfoAsync("sodium", loader: "fabric", gameVersion: "1.20.1", ct);
+// info.Description / info.Body / info.Gallery / info.VersionRange / info.Loaders
+// info.PublishedText / info.Versions（版本列表，含加载器与发布日期）
+Console.WriteLine(info.ToText());
+```
+
+### 版本范围规则
+
+`VersionRanges.Format` 生成用户要求的三种形态：
+
+| 情况 | 输出 |
+|---|---|
+| 只有单版本 | `1.21.4` |
+| 同系列多补丁 | `1.20.x` |
+| 连续覆盖到最新正式版 | `1.16.3+` |
+| 跨系列不连续 | `1.16.3-26.3` |
+
+快照（`-pre1` / `-rc-2`）会被剔除，不会污染范围文本。
+
+### 加载器规范化
+
+`LoaderNames` 统一别名与大小写，展示为 `Fabric` / `Forge` / `NeoForge` / `Quilt` / `Iris` / `OptiFine`；
+搜索结果中缺失的加载器（如整合包）会自动通过批量接口补齐。
+
+### 下载安装
+
+```csharp
+await client.Modrinth.InstallAsync("sodium", "fabric", "1.20.1", versionId: null, progress, ct);
+```
+
+按 `project_type` 自动落目录：`mods` / `shaderpacks` / `resourcepacks` / `modpacks` / `datapacks`，下载后校验 sha1。
+
+### 整合包
+
+```csharp
+var pack = await client.Modpacks.InstallAsync(@"D:\pack.mrpack", @"D:\instances\mypack", progress, ct);
+// pack.Name / pack.MinecraftVersion / pack.Loader / pack.LoaderVersion / pack.InstanceDir
+```
+
+---
+
+## 配置
+
+路径：`<mc>/Oxygen/config.json`
+
+| 键 | 说明 |
+|---|---|
+| `downloadSource` | `official` / `bmclapi`（默认）/ `custom` |
+| `customMirror` | 自定义前缀替换表 |
+| `versionIsolation` | 版本隔离，每个版本独立游戏目录 |
+| `javaPath` | 全局 Java 路径 |
+| `javaByVersion` | 按版本指定 Java |
+| `javaMajor` | 强制 Java 主版本（8/11/17/21…） |
+| `curseForgeApiKey` | 由用户填写，核心不硬编码 |
+| `maxDownloadThreads` / `maxParallelDownloads` | 并发控制 |
+| `versionManifestUrl` | 版本清单地址 |
+| `autoMemory` | 是否自动计算内存 |
+| `minMemoryMb` / `maxMemoryMb` | 手动内存上限 |
+
+```csharp
+client.Config;                 // 当前配置
+client.SaveConfig();           // 写回
+client.ResetConfig();          // 恢复默认
+```
+
+---
+
+## CLI
+
+```powershell
+Oxygen.Cli list-versions release
+Oxygen.Cli install 1.20.1
+Oxygen.Cli launch 1.20.1-forge-47.2.0 --ram 0 --xms 0 --json
+Oxygen.Cli memory 1.20.1
+Oxygen.Cli crash 1.20.1 --log D:\...\latest.log
+Oxygen.Cli install-loader neoforge 1.20.1 20.4.237
+Oxygen.Cli modrinth search sodium --type mod --loader fabric --game 1.20.1 --limit 5
+Oxygen.Cli modrinth info sodium
+Oxygen.Cli modrinth versions sodium --loader fabric --game 1.20.1
+Oxygen.Cli modrinth install sodium --game 1.20.1
+Oxygen.Cli curseforge search jei --game 1.20.1
+Oxygen.Cli modpack pack.mrpack --instance D:\instances\pack
+Oxygen.Cli java 1.20.1
+Oxygen.Cli config show
+```
+
+常用全局选项：`--dir`（.minecraft 目录）、`--java`、`--mirror`、`--threads`、`--parallel`、`--isolate`、`--no-config`。
+
+---
+
+## 目录结构
+
+```
+src/Oxygen/
+  OxygenClient.cs        门面：安装/启动/内存/诊断/内容拉取
+  LauncherOptions.cs     选项与目录布局（版本隔离）
+  OxygenConfig.cs        用户配置读写与恢复默认
+  VersionResolver.cs     版本清单与继承链
+  MinecraftInstaller.cs  libraries / natives / assets
+  Downloader.cs          HTTP 分块并发下载 + sha1
+  Launcher.cs            启动计划构建与进程启动
+  GameSession.cs         运行会话、实时输出、退出诊断
+  MemoryAdvisor.cs       内存自动分配
+  Diagnostics/           日志读取、崩溃规则库、诊断结果
+  Loaders/               Fabric/Quilt/Forge/NeoForge/OptiFine
+  Mods/                  Modrinth / CurseForge / 整合包
+src/Oxygen.Cli/          命令行入口
+```
+
+---
+
+## 说明
+
+- 本项目只提供启动器核心能力，**不包含账号登录/Microsoft 认证**；`LaunchSettings` 允许外部传入 `PlayerName` / `Uuid` / `AccessToken`。
+- 下载内容来自 Mojang、Modrinth、CurseForge 等第三方，请遵守其各自的服务条款。
+- 与 Mojang / Microsoft 无任何关联。
+
+## 许可证
+
+[MIT](LICENSE.md)
