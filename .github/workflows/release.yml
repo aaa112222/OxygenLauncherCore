@@ -43,12 +43,12 @@ jobs:
 
       - name: Restore
         shell: pwsh
-        run: dotnet restore src/Oxygen/Oxygen.csproj
+        run: dotnet restore src/Oxygen.Cli/Oxygen.Cli.csproj
 
-      - name: Build Oxygen.dll
+      - name: Build Oxygen.dll + Oxygen.Cli.exe
         shell: pwsh
         run: >
-          dotnet build src/Oxygen/Oxygen.csproj
+          dotnet build src/Oxygen.Cli/Oxygen.Cli.csproj
           -c Release
           --no-restore
           -p:Version=${{ steps.ver.outputs.version }}
@@ -59,14 +59,19 @@ jobs:
         shell: pwsh
         run: |
           $ver = '${{ steps.ver.outputs.version }}'
-          $bin = 'src/Oxygen/bin/Release/net48'
-          if (-not (Test-Path "$bin/Oxygen.dll")) { throw "Oxygen.dll 未生成：$bin" }
+          $core = 'src/Oxygen/bin/Release/net48'
+          $cli = 'src/Oxygen.Cli/bin/Release/net48'
+          if (-not (Test-Path "$core/Oxygen.dll")) { throw "Oxygen.dll 未生成：$core" }
+          if (-not (Test-Path "$cli/Oxygen.Cli.exe")) { throw "Oxygen.Cli.exe 未生成：$cli" }
 
           $out = "dist/Oxygen-$ver"
           New-Item -ItemType Directory -Path $out -Force | Out-Null
-          Copy-Item "$bin/Oxygen.dll" $out
-          Copy-Item "$bin/Oxygen.pdb" $out -ErrorAction SilentlyContinue
-          Copy-Item "$bin/Newtonsoft.Json.dll" $out -ErrorAction SilentlyContinue
+          Copy-Item "$core/Oxygen.dll" $out
+          Copy-Item "$core/Oxygen.pdb" $out -ErrorAction SilentlyContinue
+          Copy-Item "$core/Newtonsoft.Json.dll" $out -ErrorAction SilentlyContinue
+          Copy-Item "$cli/Oxygen.Cli.exe" $out
+          Copy-Item "$cli/Oxygen.Cli.exe.config" $out -ErrorAction SilentlyContinue
+          Copy-Item "$cli/Oxygen.Cli.pdb" $out -ErrorAction SilentlyContinue
           Copy-Item 'README.md','LICENSE.md' $out
 
           $zip = "dist/Oxygen-$ver.zip"
