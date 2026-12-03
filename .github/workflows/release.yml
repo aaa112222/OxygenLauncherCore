@@ -1,4 +1,4 @@
-name: Release
+﻿name: Release
 
 on:
   push:
@@ -97,7 +97,12 @@ jobs:
         run: |
           $tag = '${{ steps.ver.outputs.tag }}'
           $zip = '${{ steps.pack.outputs.zip }}'
-          gh release create $tag $zip "$zip.sha256" `
-            --title "Oxygen $tag" `
-            --generate-notes `
-            --target "${{ github.sha }}"
+          $ghArgs = @('release','create',$tag,$zip,"$zip.sha256",'--title',"Oxygen $tag",'--target','${{ github.sha }}')
+          if (Test-Path 'RELEASE_NOTES.md') { $ghArgs += @('--notes-file','RELEASE_NOTES.md') } else { $ghArgs += '--generate-notes' }
+          gh @args
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host 'Release 已存在，改为更新说明与附件'
+            if (Test-Path 'RELEASE_NOTES.md') { gh release edit $tag --title "Oxygen $tag" --notes-file 'RELEASE_NOTES.md' } else { gh release edit $tag --title "Oxygen $tag" }
+            gh release upload $tag $zip "$zip.sha256" --clobber
+          }
+
