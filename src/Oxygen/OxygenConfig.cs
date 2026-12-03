@@ -81,8 +81,14 @@ namespace Oxygen
         /// <summary>中转改写方式：path（默认）| query。</summary>
         [JsonProperty("authRelayMode")] public string AuthRelayMode { get; set; }
 
-        /// <summary>基岩版版本清单地址；为空使用内置默认。</summary>
+        /// <summary>基岩版版本清单地址；为空时完全使用本地清单。</summary>
         [JsonProperty("bedrockManifestUrl")] public string BedrockManifestUrl { get; set; }
+
+        /// <summary>lip（LeviLamina 包管理器）下载地址；为空使用内置候选。</summary>
+        [JsonProperty("bedrockLipUrl")] public string BedrockLipUrl { get; set; }
+
+        /// <summary>BLoader 安装包地址（zip）。</summary>
+        [JsonProperty("bedrockBLoaderUrl")] public string BedrockBLoaderUrl { get; set; }
 
         /// <summary>基岩版安装目录；为空使用默认（%LOCALAPPDATA%\Oxygen\bedrock）。</summary>
         [JsonProperty("bedrockDirectory")] public string BedrockDirectory { get; set; }
@@ -218,6 +224,12 @@ namespace Oxygen
             if (string.IsNullOrEmpty(options.BedrockManifestUrl) && !string.IsNullOrEmpty(BedrockManifestUrl))
                 options.BedrockManifestUrl = BedrockManifestUrl;
 
+            if (string.IsNullOrEmpty(options.BedrockLipUrl) && !string.IsNullOrEmpty(BedrockLipUrl))
+                options.BedrockLipUrl = BedrockLipUrl;
+
+            if (string.IsNullOrEmpty(options.BedrockBLoaderUrl) && !string.IsNullOrEmpty(BedrockBLoaderUrl))
+                options.BedrockBLoaderUrl = BedrockBLoaderUrl;
+
             if (string.IsNullOrEmpty(options.JavaExecutable) && !string.IsNullOrEmpty(JavaPath))
                 options.JavaExecutable = JavaPath;
 
@@ -270,6 +282,8 @@ namespace Oxygen
             }
             cfg.BedrockDirectory = options.BedrockDirectory;
             cfg.BedrockManifestUrl = options.BedrockManifestUrl;
+            cfg.BedrockLipUrl = options.BedrockLipUrl;
+            cfg.BedrockBLoaderUrl = options.BedrockBLoaderUrl;
             return cfg;
         }
 

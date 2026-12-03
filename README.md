@@ -24,9 +24,21 @@ Minecraft Java 版 + 基岩版（MCBE）启动器核心库（.NET Framework 4.8�
 | 实例模型 | 每个实例独立目录与配置：Java 路径、JVM 参数、游戏参数、环境变量、内存、预校验策略 |
 | Mod 预校验 | 启动前扫描 `mods`，解析 Fabric/Quilt/Forge/NeoForge 元数据，检测缺失前置与 Mod ID 冲突 |
 | Java 自动下载 | 解析 Mojang 官方 runtime 清单，按组件匹配下载并解压到 `runtime/`，安装后校验 |
-| 基岩版 MCBE | 版本清单解析、隔离版下载 / 商店版导入、Xbox 认证（XBL→XSTS→多人游戏）、启动与崩溃日志解析 |
+| 基岩版 MCBE | Appx 包识别（UWP / GDK）、核心自持版本清单（远程 + 本地缓存 + 内置离线清单 + 本机合成）、隔离便携版与独立实例、加载器注入（LeviLamina / BLoader，事务式）、设备码账号票据、双分支启动与崩溃日志解析 |
 
-核心**不硬编码任何密钥**：CurseForge API Key 只从配置文件或环境变量 `CURSEFORGE_API_KEY` 读取；微软登录只用公开的 Azure 应用 `client_id`（见下节），不存在任何 client_secret，用户令牌全部在运行时产生。
+核心**不硬编码任何密钥**：CurseForge API Key 只从配置文件或环境变量 `CURSEFORGE_API_KEY` 读取；微软登录只用公开的 Azure 应用 `client_id`（见下节），不存在任何 client_secret，用户令牌全部在运行时产生。除 `client_id` / 第三方 API Key / 用户 token 外，清单地址与加载器地址全部由核心内置，用户无需填写。
+
+---
+
+## 2.1.0 更新摘要
+
+- **基岩版两条独立路径**：商店 UWP 原版（Windows App Activation 激活）与 GDK / 解包便携隔离版（直接运行 exe），由 `BedrockVersion.Kind` 自动分支，调用方无需判断。
+- **包识别**：`Get-AppxPackage` 优先、`WindowsApps` 扫描兜底，按 `TargetDeviceFamily` 区分旧 UWP 与 GDK，输出 `CanActivate` 等结构化信息。
+- **核心自持清单**：远程清单（本仓库 `bedrock-manifest.json`）→ 本地缓存 → 编译进程序集的内置清单 → 本机已装版本合成，四级降级永不抛异常，离线可用。
+- **独立实例**：`msixbundle` 可直接解到 `<bedrock>/instances/<名称>`，同一版本号可有多个实例，各自独立 `mods/config/logs`，与商店版互不干扰。
+- **账号票据**：设备码登录 → Entra → XBL → XSTS → 多人证书链；refresh_token 与 XSTS 票据用 DPAPI 加密落盘，`EnsureCredentialsAsync` 启动前自动保证有效。
+- **加载器注入**：LeviLamina / BLoader 事务式部署——校验 → 备份 → 安装 → 提交/回滚，`mods/config` 不参与事务；地址与 lip 包标识全部核心内置。
+- **新配置项**：`bedrockLipUrl` / `bedrockBLoaderUrl`（覆盖项，留空即用核心默认）。
 
 ---
 
@@ -167,30 +179,60 @@ CLI：`Oxygen.Cli java-download 21`。
 
 ---
 
-## 基岩版 MCBE（2.0.0）
+## 基岩版 MCBE（2.0.0 → 2.1.0 完整链路）
 
 与 Java 版完全独立的一条链路，入口为 `client.Bedrock`。
 
 ```csharp
-// 1. 版本清单
-var manifest = await client.Bedrock.GetManifestAsync(progress);
+// 1. 识别阶段：查询系统 Appx 包，区分旧 UWP（Microsoft.MinecraftUWP）与新 GDK 包
+foreach (var pkg in client.Bedrock.DetectPackages())
+    Console.WriteLine(pkg.ToText());   // 版本  Kind(Uwp/Gdk)  包名  安装目录
 
-// 2. 下载隔离版（解压到 <bedrock>/versions/<版本>）
+// 2. 版本清单（远程可配 → 本地缓存 <bedrock>/manifest.json → 本机已装版本合成，离线也可用）
+var manifest = await client.Bedrock.RefreshManifestAsync(progress);
+
+// 3. 隔离便携版：下载解包，或把本地 msixbundle 解到独立实例目录（与商店版互不干扰）
 var version = await client.Bedrock.InstallByVersionAsync("1.21.50.07", progress);
+var instance = client.Bedrock.ImportPackageToInstance(@"D:\pkg\Minecraft-1.21.50.msixbundle", "生存服");
 
 // 或导入已安装的商店版（只登记路径，不复制文件）
 var store = client.Bedrock.ImportStore(@"C:\Program Files\WindowsApps\Microsoft.MinecraftUWP_...");
 
-// 3. Xbox 认证：XBL → XSTS(依赖方 http://xboxlive.com) → multiplayer.minecraft.net
-var credentials = await client.Bedrock.LoginAsync(msaAccessToken);
+// 4. 账号鉴权：设备码登录 → Entra → XBL → XSTS → 多人游戏证书链，票据加密缓存并自动刷新
+var cred = await client.Bedrock.Accounts.LoginAsync(progress);
+var valid = await client.Bedrock.Accounts.EnsureCredentialsAsync();   // 启动前保证票据有效
 
-// 4. 启动并监控；退出后自动解析日志
-var session = client.Bedrock.Launch(version, new BedrockLaunchSettings { Silent = false });
+// 5. 加载器注入（仅隔离版）：LeviLamina（lip 自动安装）或 BLoader，事务式安装 + 失败回滚
+var result = client.Bedrock.DeployLoader(instance,
+    new BedrockLoaderOptions { Kind = BedrockLoaderKind.LeviLamina });
+
+// 6. 按包类型启动并监控；退出后自动解析日志
+var session = client.Bedrock.Launch(instance, new BedrockLaunchSettings { Silent = false });
 var diagnosis = await session.ExitTask;
 Console.WriteLine(diagnosis.ToText());
 ```
 
-商店版通过 `explorer.exe shell:AppsFolder\Microsoft.MinecraftUWP_8wekyb3d8bbwe!App` 激活；隔离版直接运行解包后的 `Minecraft.Windows.exe`。崩溃解析读取商店版日志目录（`%LOCALAPPDATA%\Packages\Microsoft.MinecraftUWP_8wekyb3d8bbwe\LocalState\logs`），匹配内存不足、断言失败、附加包错误、图形设备、网络等特征并给出解决方案。
+两条启动分支由 `BedrockVersion.Kind` 自动选择，调用方不需要重复判断：
+
+- **商店 UWP 版**：不直接跑 exe，走 Windows App Activation（`explorer.exe shell:AppsFolder\<AppUserModelId>`），环境与权限由商店运行时管控；Mod 注入难度高，`DeployLoader` 会直接拒绝。
+- **隔离 GDK / 解包便携版**：直接运行游戏主程序（加载器部署后会优先启动 `bedrock_server_mod.exe`）。
+
+崩溃解析读取商店版日志目录（`%LOCALAPPDATA%\Packages\Microsoft.MinecraftUWP_8wekyb3d8bbwe\LocalState\logs`），匹配内存不足、断言失败、附加包错误、图形设备、网络等特征并给出解决方案。
+
+### 加载器部署（事务式）
+
+`BedrockLoaderManager.Deploy` 的流程：先校验目录（必须有 `Minecraft.Windows.exe` 且可写）→ 准备工具（`lip.exe` 或 BLoader 包）→ 备份游戏根目录文件到 `<bedrock>/backup/<版本-时间>` → 执行部署 → 成功则提交（同版本最多保留 3 份备份），失败则恢复备份并删除新增文件。
+
+`mods` / `config` / `resource_packs` 等目录不参与事务，因此用户数据在任何情况下都不会被破坏。加载器工具地址由核心内置（lip / LeviLamina / BLoader），`bedrockLipUrl` / `bedrockBLoaderUrl` 仅用于覆盖；`--no-network` 可强制离线（此时需自备 `lip.exe` 或本地 BLoader 包）。
+
+### 账号与票据
+
+`BedrockAccountService` 负责设备码登录、票据交换、缓存与刷新：
+
+- `login-device` 走完整设备码流（client_id 取自 `authClientId`，核心无内置凭据）；
+- refresh_token 与 XSTS 票据都用 Windows DPAPI（CurrentUser）加密落盘，位置在 `<bedrock>/auth/`；
+- `EnsureCredentialsAsync` 依次尝试内存缓存 → refresh_token 静默刷新 → 未过期 access_token，全部失效时抛 `reauth_required`；
+- 启动前调用一次即可保证账号票据有效；版权校验由游戏本身完成，核心不伪造权限。
 
 ### 没有微软商店怎么办
 
@@ -198,13 +240,28 @@ Console.WriteLine(diagnosis.ToText());
 
 | 方式 | 用法 | 说明 |
 |---|---|---|
-| 本地安装包 | `bedrock install-package <文件> [版本]` | 支持 `.msix` / `.appx` / `.msixbundle` / `.appxbundle` / `.zip`；bundle 会自动挑当前架构的子包；版本号优先从 `AppxManifest.xml` 读取 |
+| 本地安装包 | `bedrock install-package <文件> [版本]` / `bedrock import-instance <文件> <实例名>` | 支持 `.msix` / `.appx` / `.msixbundle` / `.appxbundle` / `.zip`；bundle 会自动挑当前架构的子包；版本号优先从 `AppxManifest.xml` 读取 |
 | 直链下载 | `bedrock install-url <直链> [版本] [--sha256]` | 先下载到 `<bedrock>/cache`，再按上面的规则解包 |
-| 已有安装 | `bedrock detect` / `bedrock import-store <目录>` | `detect` 自动扫描 `WindowsApps`（通常被系统禁止枚举，失败时手动指定路径）；只登记路径不复制文件 |
+| 已有安装 | `bedrock detect` / `bedrock detect-packages` / `bedrock import-store <目录>` | 优先 `Get-AppxPackage`，失败时退回 `WindowsApps` 目录扫描；只登记路径不复制文件 |
 
-安装包可从官方商店页面抓到的 `.msixbundle` 链接、或你自己合法获取的包体获得；核心不内置任何商店链接或签名，也不做绕过授权的事。清单地址可用 `bedrockManifestUrl` 指向自建服务，清单格式见 `BedrockVersionManifest.Parse`。
+安装包可从官方商店页面抓到的 `.msixbundle` 链接、或你自己合法获取的包体获得；核心不内置任何商店签名，也不做绕过授权的事。
 
-CLI：`Oxygen.Cli bedrock list|install|install-package|install-url|detect|import-store|installed|login|launch|crash`。
+### 内置清单（核心自己提供）
+
+清单、加载器地址全部由核心提供，**用户不需要填写任何 URL**：
+
+| 来源 | 由谁提供 | 说明 |
+|---|---|---|
+| 远程清单 | 核心（本仓库 `bedrock-manifest.json`） | 默认地址编译在核心内，随仓库发布更新 |
+| 内置清单 | 核心（编译进程序集） | 远程不可用且无缓存时使用，保证离线也能列出已知版本 |
+| 本机合成 | 核心 | 自动合并本机已装/已导入的版本 |
+| lip / LeviLamina / BLoader | 核心（`BedrockManifestDefaults`） | lip 自动下载，LeviLamina 与 BLoader 通过 lip 包标识安装 |
+
+解析顺序：远程清单 → 本地缓存 `<bedrock>/manifest.json` → 内置清单 → 本机已装版本，全程不抛异常。配置项 `bedrockManifestUrl` / `bedrockLipUrl` / `bedrockBLoaderUrl` 只是**覆盖手段**，留空即使用核心默认值，不影响使用。
+
+`bedrock install <版本>` 在清单条目没有下载地址时，会自动检查本机商店版是否同版本并直接登记；仍然没有时才提示改用 `install-url` / `install-package`（这是兜底，不是使用前提）。
+
+CLI：`Oxygen.Cli bedrock list|install|install-package|install-url|import-instance|detect|detect-packages|manifest-refresh|import-store|installed|deploy-loader|login|login-device|account|logout|launch|crash`。
 
 ---
 
@@ -461,7 +518,8 @@ var pack = await client.Modpacks.InstallAsync(@"D:\pack.mrpack", @"D:\instances\
 | `proxyMode` | `system`（默认）/ `none` / `custom` |
 | `proxyUrl` / `proxyUsername` / `proxyBypassList` | 自定义代理地址、用户名、例外列表 |
 | `authRelayBase` / `authRelayMode` | 认证接口中转基址与模式（`path` / `query`） |
-| `bedrockManifestUrl` / `bedrockDirectory` | 基岩版清单地址与安装根目录 |
+| `bedrockManifestUrl` / `bedrockDirectory` | 基岩版清单地址（留空用核心默认）与安装根目录 |
+| `bedrockLipUrl` / `bedrockBLoaderUrl` | 加载器工具地址覆盖项（留空用核心默认） |
 
 ```csharp
 client.Config;                 // 当前配置
@@ -489,7 +547,7 @@ Oxygen.Cli modpack pack.mrpack --instance D:\instances\pack
 Oxygen.Cli java 1.20.1
 Oxygen.Cli config show
 
-# 2.0.0 新增
+# 2.0.0 / 2.1.0 新增
 Oxygen.Cli instance create "生存服" 1.20.1 --loader fabric
 Oxygen.Cli instance set 生存服 jvmargs "-XX:+UseG1GC"
 Oxygen.Cli instance launch 生存服
@@ -499,6 +557,11 @@ Oxygen.Cli bedrock list
 Oxygen.Cli bedrock install 1.21.50.07
 Oxygen.Cli bedrock import-store "C:\Program Files\WindowsApps\Microsoft.MinecraftUWP_1.21.50.0_x64__8wekyb3d8bbwe"
 Oxygen.Cli bedrock launch 1.21.50.07
+Oxygen.Cli bedrock detect-packages
+Oxygen.Cli bedrock manifest-refresh
+Oxygen.Cli bedrock import-instance "D:\pkg\Minecraft-1.21.50.msixbundle" "生存服"
+Oxygen.Cli bedrock login-device
+Oxygen.Cli bedrock deploy-loader 生存服 --loader levi
 Oxygen.Cli proxy
 ```
 
@@ -525,7 +588,7 @@ src/Oxygen/
   Net/                   代理设置（ProxySettings）、认证端点与中转（AuthEndpoints）
   Instances/             实例模型与管理器
   Java/                  Java 运行时自动下载
-  Bedrock/               基岩版清单/下载/认证/启动/崩溃解析
+  Bedrock/               包识别/自持清单/实例/加载器/账号票据/启动/崩溃解析
 src/Oxygen.Cli/          命令行入口
 ```
 

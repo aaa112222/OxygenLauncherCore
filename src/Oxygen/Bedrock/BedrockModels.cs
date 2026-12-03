@@ -4,6 +4,37 @@ using Newtonsoft.Json.Linq;
 
 namespace Oxygen.Bedrock
 {
+    /// <summary>基岩版包形态：旧 UWP 商店包 / 新 GDK 包 / 解包隔离版。</summary>
+    public enum BedrockPackageKind
+    {
+        Unknown,
+        Uwp,
+        Gdk,
+        Isolated
+    }
+
+    /// <summary>系统里检测到的基岩版 Appx 包（商店版）。</summary>
+    public class BedrockPackageInfo
+    {
+        public string Name { get; set; }
+        public string PackageFamilyName { get; set; }
+        public string AppUserModelId { get; set; }
+        public string Version { get; set; }
+        public string Architecture { get; set; }
+        public string InstallLocation { get; set; }
+        public string SignatureKind { get; set; }
+        public bool IsDevelopment { get; set; }
+        public BedrockPackageKind Kind { get; set; }
+
+        /// <summary>商店包可以直接用 Windows App Activation 激活。</summary>
+        public bool CanActivate => Kind == BedrockPackageKind.Uwp || Kind == BedrockPackageKind.Gdk;
+
+        public string ToText()
+        {
+            return Version + "  " + Kind + "  " + Name + "  " + InstallLocation;
+        }
+    }
+
     /// <summary>一个基岩版版本条目（来自官方清单或商店导入）。</summary>
     public class BedrockVersion
     {
@@ -27,9 +58,80 @@ namespace Oxygen.Bedrock
         /// <summary>商店版安装目录（FromStore 时有效）。</summary>
         public string InstallDirectory { get; set; }
 
+        /// <summary>包形态：uwp / gdk / isolated；启动时据此选择激活方式。</summary>
+        public string PackageKind { get; set; }
+
+        /// <summary>UWP 激活用的 AppUserModelId（商店版有效，如 Microsoft.MinecraftUWP_8wekyb3d8bbwe!App）。</summary>
+        public string AppUserModelId { get; set; }
+
+        /// <summary>是否为 Beta/Preview 等开发通道版本。</summary>
+        public bool IsDevelopment { get; set; }
+
+        /// <summary>隔离版专属数据目录（mods/config 保存在这里，与商店版互不干扰）。</summary>
+        public string DataDirectory { get; set; }
+
+        public BedrockPackageKind Kind
+        {
+            get
+            {
+                if (FromStore)
+                    return string.Equals(PackageKind, "gdk", StringComparison.OrdinalIgnoreCase)
+                        ? BedrockPackageKind.Gdk
+                        : BedrockPackageKind.Uwp;
+                return BedrockPackageKind.Isolated;
+            }
+        }
+
         public override string ToString()
         {
             return Version + " (" + Type + ")";
+        }
+    }
+
+    /// <summary>基岩版加载器类型。</summary>
+    public enum BedrockLoaderKind
+    {
+        None,
+        /// <summary>LeviLamina：通过 lip 包管理器部署。</summary>
+        LeviLamina,
+        /// <summary>BLoader：解包部署到游戏目录。</summary>
+        BLoader
+    }
+
+    /// <summary>加载器部署选项。</summary>
+    public class BedrockLoaderOptions
+    {
+        public BedrockLoaderKind Kind { get; set; } = BedrockLoaderKind.None;
+
+        /// <summary>LeviLamina 版本（如 0.13.5）；为空表示 lip 的 latest。</summary>
+        public string Version { get; set; }
+
+        /// <summary>是否允许联网下载部署工具（lip / BLoader 包）。</summary>
+        public bool AllowNetwork { get; set; } = true;
+
+        /// <summary>lip 下载地址覆盖（为空使用内置候选）。</summary>
+        public string LipUrl { get; set; }
+
+        /// <summary>BLoader 安装包地址（zip）；BLoader 场景必填。</summary>
+        public string BLoaderUrl { get; set; }
+
+        /// <summary>是否保留用户 mods / config（默认保留，回滚时也不删除）。</summary>
+        public bool KeepUserData { get; set; } = true;
+    }
+
+    /// <summary>加载器部署结果。</summary>
+    public class BedrockLoaderResult
+    {
+        public BedrockLoaderKind Kind { get; set; }
+        public bool Deployed { get; set; }
+        public string Message { get; set; }
+        public string BackupDirectory { get; set; }
+        public string LaunchExecutable { get; set; }
+        public List<string> ChangedFiles { get; set; } = new List<string>();
+
+        public string ToText()
+        {
+            return (Deployed ? "已部署 " : "未部署 ") + Kind + "：" + Message;
         }
     }
 

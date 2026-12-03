@@ -90,8 +90,14 @@ namespace Oxygen
         /// <summary>基岩版（MCBE）独立安装目录（隔离版下载到此处）。</summary>
         public string BedrockDirectory { get; set; }
 
-        /// <summary>基岩版版本清单地址；为空时使用内置默认地址。</summary>
+        /// <summary>基岩版版本清单地址；为空时完全使用本地清单（远程可配 + 本地缓存 + 本机版本合成）。</summary>
         public string BedrockManifestUrl { get; set; }
+
+        /// <summary>lip（LeviLamina 包管理器）下载地址；为空使用内置候选。</summary>
+        public string BedrockLipUrl { get; set; }
+
+        /// <summary>BLoader 安装包地址（zip）。</summary>
+        public string BedrockBLoaderUrl { get; set; }
 
         /// <summary>实例根目录（&lt;mc&gt;/Oxygen/instances）。</summary>
         public string InstancesDir => Path.Combine(ConfigDir, "instances");

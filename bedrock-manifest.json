@@ -1,0 +1,21 @@
+{
+  "note": "Oxygen 核心维护的基岩版版本清单。由本仓库发布，客户端内置同源清单作为离线兜底，用户无需配置任何地址。",
+  "latestRelease": "1.21.50.07",
+  "versions": [
+    { "id": "1.21.50.07", "version": "1.21.50.07", "type": "release" },
+    { "id": "1.21.44.01", "version": "1.21.44.01", "type": "release" },
+    { "id": "1.21.31.04", "version": "1.21.31.04", "type": "release" },
+    { "id": "1.21.20.03", "version": "1.21.20.03", "type": "release" },
+    { "id": "1.21.0.03", "version": "1.21.0.03", "type": "release" },
+    { "id": "1.20.81.01", "version": "1.20.81.01", "type": "release" },
+    { "id": "1.20.73.01", "version": "1.20.73.01", "type": "release" },
+    { "id": "1.20.62.02", "version": "1.20.62.02", "type": "release" },
+    { "id": "1.20.51.01", "version": "1.20.51.01", "type": "release" },
+    { "id": "1.20.41.02", "version": "1.20.41.02", "type": "release" },
+    { "id": "1.20.32.03", "version": "1.20.32.03", "type": "release" },
+    { "id": "1.20.15.01", "version": "1.20.15.01", "type": "release" },
+    { "id": "1.20.1.02", "version": "1.20.1.02", "type": "release" },
+    { "id": "1.19.63.01", "version": "1.19.63.01", "type": "release" },
+    { "id": "1.19.51.02", "version": "1.19.51.02", "type": "release" }
+  ]
+}

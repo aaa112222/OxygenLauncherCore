@@ -19,10 +19,54 @@ namespace Oxygen.Bedrock
             _options = options ?? throw new ArgumentNullException(nameof(options));
             Versions = new BedrockVersionProvider(options, downloader);
             Launcher = new BedrockLauncher(options);
+            Accounts = new BedrockAccountService(options.BedrockDirectory ?? Versions.RootDir,
+                ResolveClientId, () => Endpoints);
+            Loaders = new BedrockLoaderManager(options.BedrockDirectory ?? Versions.RootDir, options, downloader);
         }
 
         public BedrockVersionProvider Versions { get; }
         public BedrockLauncher Launcher { get; }
+
+        /// <summary>基岩版账号与 Xbox 票据（设备码登录 / 刷新 / 缓存）。</summary>
+        public BedrockAccountService Accounts { get; }
+
+        /// <summary>加载器部署（LeviLamina / BLoader，事务式安装 + 回滚）。</summary>
+        public BedrockLoaderManager Loaders { get; }
+
+        private string ResolveClientId()
+        {
+            if (!string.IsNullOrWhiteSpace(_options.AuthClientId)) return _options.AuthClientId;
+            if (_options.Config != null && !string.IsNullOrWhiteSpace(_options.Config.AuthClientId))
+                return _options.Config.AuthClientId;
+            return null;
+        }
+
+        /// <summary>检测本机基岩版 Appx 包（区分旧 UWP 与新 GDK），只读不修改系统。</summary>
+        public List<BedrockPackageInfo> DetectPackages()
+        {
+            return BedrockPackages.Detect();
+        }
+
+        /// <summary>强制刷新版本清单（远程可配 → 本地缓存 → 本机版本）。</summary>
+        public Task<BedrockVersionManifest> RefreshManifestAsync(IProgress<string> progress = null,
+            CancellationToken ct = default(CancellationToken))
+        {
+            return Versions.RefreshManifestAsync(progress, ct);
+        }
+
+        /// <summary>把安装包解到独立实例目录（同名实例会被替换，商店版不受影响）。</summary>
+        public BedrockVersion ImportPackageToInstance(string packagePath, string instanceName, string version = null,
+            IProgress<string> progress = null)
+        {
+            return Versions.ImportPackageToInstance(packagePath, instanceName, version, progress);
+        }
+
+        /// <summary>部署加载器；失败会自动回滚，保留用户 mods / config。</summary>
+        public BedrockLoaderResult DeployLoader(BedrockVersion version, BedrockLoaderOptions loaderOptions,
+            IProgress<string> progress = null, CancellationToken ct = default(CancellationToken))
+        {
+            return Loaders.Deploy(version, loaderOptions, progress, ct);
+        }
 
         /// <summary>当前生效的认证端点（含可选中转）。</summary>
         public AuthEndpoints Endpoints
@@ -106,13 +150,10 @@ namespace Oxygen.Bedrock
             return BedrockCrashAnalyzer.AnalyzeLatest(logDir, crashed);
         }
 
-        /// <summary>列出所有可用版本（已下载的隔离版 + 已导入的商店版）。</summary>
+        /// <summary>列出所有可用版本（已下载的隔离版 + 手动导入的实例 + 已导入的商店版）。</summary>
         public List<BedrockVersion> ListInstalled()
         {
-            var list = new List<BedrockVersion>();
-            list.AddRange(Versions.ListIsolated());
-            list.AddRange(Versions.ListImported());
-            return list;
+            return Versions.ListInstalled();
         }
     }
 }

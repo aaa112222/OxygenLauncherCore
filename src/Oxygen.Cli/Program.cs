@@ -300,6 +300,8 @@ namespace Oxygen.Cli
                 case "authrelaybase": return cfg.AuthRelayBase;
                 case "authrelaymode": return cfg.AuthRelayMode;
                 case "bedrockmanifesturl": return cfg.BedrockManifestUrl;
+                case "bedrocklipurl": return cfg.BedrockLipUrl;
+                case "bedrockbloaderurl": return cfg.BedrockBLoaderUrl;
                 case "bedrockdirectory": return cfg.BedrockDirectory;
                 case "custommirror": return cfg.CustomMirror == null || cfg.CustomMirror.Count == 0
                         ? null : Newtonsoft.Json.JsonConvert.SerializeObject(cfg.CustomMirror);
@@ -387,6 +389,12 @@ namespace Oxygen.Cli
                     return true;
                 case "bedrockmanifesturl":
                     cfg.BedrockManifestUrl = string.IsNullOrEmpty(v) ? null : v;
+                    return true;
+                case "bedrocklipurl":
+                    cfg.BedrockLipUrl = string.IsNullOrEmpty(v) ? null : v;
+                    return true;
+                case "bedrockbloaderurl":
+                    cfg.BedrockBLoaderUrl = string.IsNullOrEmpty(v) ? null : v;
                     return true;
                 case "bedrockdirectory":
                     cfg.BedrockDirectory = string.IsNullOrEmpty(v) ? null : v;
@@ -936,7 +944,60 @@ namespace Oxygen.Cli
                             break;
                         }
                         foreach (var v in list)
-                            Console.WriteLine("  发现商店版 " + v.Version + "  " + v.InstallDirectory);
+                            Console.WriteLine("  发现商店版 " + v.Version + "  [" + v.PackageKind + "]  " + v.InstallDirectory);
+                        break;
+                    }
+
+                case "detect-packages":
+                    {
+                        var packages = client.Bedrock.DetectPackages();
+                        if (packages.Count == 0) { Console.WriteLine("未检测到 Microsoft.Minecraft* 的 Appx 包"); break; }
+                        foreach (var pk in packages)
+                            Console.WriteLine("  " + pk.ToText() + (pk.CanActivate ? "  （可 UWP 激活）" : ""));
+                        break;
+                    }
+
+                case "manifest-refresh":
+                    {
+                        var manifest = await client.Bedrock.RefreshManifestAsync(p, ct).ConfigureAwait(false);
+                        Console.WriteLine("清单已刷新: " + manifest.Versions.Count + " 个版本，最新正式版 " +
+                                          (manifest.LatestRelease ?? "?") + "，缓存: " + client.Bedrock.Versions.Store.ManifestPath);
+                        break;
+                    }
+
+                case "import-instance":
+                    {
+                        var path = a.Required(1, "bedrock import-instance <安装包> <实例名> [版本号]");
+                        var name = a.Required(2, "bedrock import-instance <安装包> <实例名> [版本号]");
+                        var instance = client.Bedrock.ImportPackageToInstance(path, name, a.Positional(3), p);
+                        Console.WriteLine("已创建隔离实例 " + instance.Id + "（" + instance.Version + "）：" + instance.InstallDirectory);
+                        break;
+                    }
+
+                case "deploy-loader":
+                    {
+                        var key = a.Required(1, "bedrock deploy-loader <版本号或实例名> [--loader levi|bloader] [--loader-version x]");
+                        var list = client.Bedrock.ListInstalled();
+                        var target = list.Find(v => string.Equals(v.Id, key, StringComparison.OrdinalIgnoreCase))
+                                     ?? list.Find(v => string.Equals(v.Version, key, StringComparison.OrdinalIgnoreCase));
+                        if (target == null) { Console.Error.WriteLine("未安装基岩版 " + key); break; }
+
+                        var loader = a.Get("--loader") ?? "levi";
+                        var kind = loader.Equals("bloader", StringComparison.OrdinalIgnoreCase)
+                            ? BedrockLoaderKind.BLoader
+                            : BedrockLoaderKind.LeviLamina;
+                        var options = new BedrockLoaderOptions
+                        {
+                            Kind = kind,
+                            Version = a.Get("--loader-version"),
+                            AllowNetwork = !a.Has("--no-network"),
+                            LipUrl = a.Get("--lip-url"),
+                            BLoaderUrl = a.Get("--bloader-url")
+                        };
+                        var result = client.Bedrock.DeployLoader(target, options, p, ct);
+                        Console.WriteLine(result.ToText());
+                        Console.WriteLine("  启动程序: " + result.LaunchExecutable);
+                        Console.WriteLine("  备份目录: " + result.BackupDirectory);
                         break;
                     }
 
@@ -979,12 +1040,54 @@ namespace Oxygen.Cli
                         break;
                     }
 
+                case "login-device":
+                    {
+                        var cred = await client.Bedrock.Accounts.LoginAsync(p, ct).ConfigureAwait(false);
+                        Console.WriteLine("登录成功: " + cred.ToText());
+                        break;
+                    }
+
+                case "account":
+                    {
+                        var account = client.Bedrock.Accounts.LoadAccount();
+                        if (account == null) { Console.WriteLine("未登录基岩版账号"); break; }
+                        Console.WriteLine(account.ToText());
+                        var cred = await client.Bedrock.Accounts.EnsureCredentialsAsync(account, false, p, ct)
+                            .ConfigureAwait(false);
+                        Console.WriteLine("票据有效: " + cred.ToText());
+                        break;
+                    }
+
+                case "logout":
+                    {
+                        client.Bedrock.Accounts.Logout();
+                        Console.WriteLine("已清除基岩版账号与票据缓存");
+                        break;
+                    }
+
                 case "launch":
                     {
                         var ver = a.Required(1, "bedrock launch <版本号> [--silent]");
                         var list = client.Bedrock.ListInstalled();
-                        var target = list.Find(v => string.Equals(v.Version, ver, StringComparison.OrdinalIgnoreCase));
+                        var target = list.Find(v => string.Equals(v.Id, ver, StringComparison.OrdinalIgnoreCase))
+                                     ?? list.Find(v => string.Equals(v.Version, ver, StringComparison.OrdinalIgnoreCase));
                         if (target == null) { Console.Error.WriteLine("未安装基岩版 " + ver); break; }
+
+                        var account = client.Bedrock.Accounts.LoadAccount();
+                        if (account != null)
+                        {
+                            try
+                            {
+                                var cred = await client.Bedrock.Accounts.EnsureCredentialsAsync(account, false, p, ct)
+                                    .ConfigureAwait(false);
+                                Console.WriteLine("账号票据已就绪: " + cred.ToText());
+                            }
+                            catch (Exception ex)
+                            {
+                                Console.Error.WriteLine("账号票据不可用（游戏可能无法通过版权校验）: " + ex.Message);
+                            }
+                        }
+
                         var session = client.Bedrock.Launch(target, new BedrockLaunchSettings { Silent = a.Has("--silent") });
                         var diag = await session.ExitTask.ConfigureAwait(false);
                         Console.WriteLine(diag.ToText());
@@ -1099,13 +1202,23 @@ namespace Oxygen.Cli
             Console.WriteLine("      instance launch <id>                       按实例配置启动");
             Console.WriteLine("  preflight <实例id | 游戏目录>        启动前 Mod 预校验（缺失前置 / ID 冲突）");
             Console.WriteLine("  java-download <主版本>               自动下载官方 Java 运行时到 runtime/");
-            Console.WriteLine("  bedrock list|install|import-store|detect|install-package|install-url|installed|login|launch|crash");
+            Console.WriteLine("  bedrock list|install|import-store|detect|detect-packages|manifest-refresh|installed");
+            Console.WriteLine("  bedrock install-package|install-url|import-instance|deploy-loader|login|login-device|account|logout|launch|crash");
             Console.WriteLine("      bedrock install <版本号>           从清单下载隔离版");
             Console.WriteLine("      bedrock install-package <文件> [版本]  从本地 .msix/.appx/.msixbundle/.zip 安装（无需商店）");
             Console.WriteLine("      bedrock install-url <直链> [版本]      从安装包直链安装（无需商店）");
-            Console.WriteLine("      bedrock detect                     自动扫描 WindowsApps 中的商店版");
+            Console.WriteLine("      bedrock detect                     扫描本机已安装的商店版（UWP/GDK）");
+            Console.WriteLine("      bedrock detect-packages            列出 Microsoft.Minecraft* Appx 包及包形态");
+            Console.WriteLine("      bedrock manifest-refresh           刷新版本清单（核心远程清单 → 本地缓存 → 核心内置清单）");
             Console.WriteLine("      bedrock import-store <目录> [版本] 导入商店版（只登记路径）");
-            Console.WriteLine("      bedrock launch <版本号> [--silent] 启动基岩版并解析崩溃日志");
+            Console.WriteLine("      bedrock import-instance <文件> <实例名> [版本]  解包到独立实例目录（隔离便携版）");
+            Console.WriteLine("      bedrock deploy-loader <版本|实例> [--loader levi|bloader] [--loader-version x]");
+            Console.WriteLine("      --lip-url <地址> --bloader-url <地址>   覆盖核心内置的加载器地址（可选）；--no-network 强制离线");
+            Console.WriteLine("      bedrock login --msa-token <令牌>    用微软访问令牌换基岩版票据");
+            Console.WriteLine("      bedrock login-device               设备码登录（内置流程，client_id 取自配置）");
+            Console.WriteLine("      bedrock account                    检查已保存账号与票据是否有效");
+            Console.WriteLine("      bedrock logout                     清除基岩版账号与票据缓存");
+            Console.WriteLine("      bedrock launch <版本号> [--silent] 启动基岩版（启动前自动刷新票据）并解析崩溃日志");
             Console.WriteLine("  proxy                                显示当前代理与认证中转状态");
             Console.WriteLine("  java [mcVersion]                     列出本机 Java 并显示自动选择结果");
             Console.WriteLine("  config show|path|get|set|reset       读写 <mc>/Oxygen/config.json");

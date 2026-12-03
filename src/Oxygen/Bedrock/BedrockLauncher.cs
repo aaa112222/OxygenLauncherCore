@@ -174,7 +174,7 @@ namespace Oxygen.Bedrock
                 {
                     Executable = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
                     UseUwpActivation = true,
-                    AppUserModelId = StoreAppUserModelId,
+                    AppUserModelId = string.IsNullOrEmpty(version.AppUserModelId) ? StoreAppUserModelId : version.AppUserModelId,
                     WorkingDirectory = version.InstallDirectory,
                     Arguments = new List<string>()
                 };
@@ -183,6 +183,9 @@ namespace Oxygen.Bedrock
             var exe = BedrockVersionProvider.FindExecutable(version.InstallDirectory);
             if (exe == null)
                 throw new IOException("未找到 Minecraft.Windows.exe：" + version.InstallDirectory);
+
+            var loaderExe = Path.Combine(version.InstallDirectory, "bedrock_server_mod.exe");
+            if (File.Exists(loaderExe)) exe = loaderExe;
 
             var args = new List<string>();
             if (settings.Silent) args.Add("-silent");
