@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -13,22 +14,27 @@ namespace Oxygen.Bedrock
     public class BedrockClient
     {
         private readonly LauncherOptions _options;
+        private readonly string _rootDir;
 
         public BedrockClient(LauncherOptions options, Downloader downloader)
         {
             _options = options ?? throw new ArgumentNullException(nameof(options));
             Versions = new BedrockVersionProvider(options, downloader);
             Launcher = new BedrockLauncher(options);
-            Accounts = new BedrockAccountService(options.BedrockDirectory ?? Versions.RootDir,
-                ResolveClientId, () => Endpoints);
-            Loaders = new BedrockLoaderManager(options.BedrockDirectory ?? Versions.RootDir, options, downloader);
+            _rootDir = options.BedrockDirectory ?? Versions.RootDir;
+            Accounts = new BedrockAccountService(_rootDir, ResolveClientId, () => Endpoints);
+            Loaders = new BedrockLoaderManager(_rootDir, options, downloader);
+            Servers = BedrockServerList.Load(_rootDir);
         }
 
         public BedrockVersionProvider Versions { get; }
         public BedrockLauncher Launcher { get; }
 
-        /// <summary>基岩版账号与 Xbox 票据（设备码登录 / 刷新 / 缓存）。</summary>
+        /// <summary>基岩版账号与 Xbox 票据（多账号：列表 + 切换）。</summary>
         public BedrockAccountService Accounts { get; }
+
+        /// <summary>基岩版服务器列表（&lt;bedrock&gt;/servers.json，可保存多个并批量 ping）。</summary>
+        public BedrockServerList Servers { get; }
 
         /// <summary>加载器部署（LeviLamina / BLoader，事务式安装 + 回滚）。</summary>
         public BedrockLoaderManager Loaders { get; }
@@ -168,6 +174,29 @@ namespace Oxygen.Bedrock
             CancellationToken ct = default(CancellationToken))
         {
             return BedrockPinger.PingAllAsync(addresses, timeoutMs, ct);
+        }
+
+        /// <summary>查询已保存的服务器列表中所有（未隐藏的）服务器状态，返回名称与状态一一对应。</summary>
+        public async Task<List<BedrockServerPingResult>> PingSavedServersAsync(int timeoutMs = 3000,
+            CancellationToken ct = default(CancellationToken))
+        {
+            Servers.Reload();
+            var entries = Servers.Entries.Where(e => !e.Hidden).ToList();
+            if (entries.Count == 0) return new List<BedrockServerPingResult>();
+
+            var statuses = await BedrockPinger.PingAllAsync(entries.Select(e => e.Address), timeoutMs, ct)
+                .ConfigureAwait(false);
+
+            var results = new List<BedrockServerPingResult>();
+            for (int i = 0; i < entries.Count; i++)
+            {
+                results.Add(new BedrockServerPingResult
+                {
+                    Server = entries[i],
+                    Status = i < statuses.Count ? statuses[i] : null
+                });
+            }
+            return results;
         }
     }
 }

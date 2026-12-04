@@ -22,6 +22,27 @@ namespace Oxygen
         }
     }
 
+    /// <summary>回收站中的实例条目。</summary>
+    public class TrashEntry
+    {
+        /// <summary>回收站目录名（id-时间戳）。</summary>
+        public string Name { get; set; }
+
+        /// <summary>删除前的实例显示名。</summary>
+        public string OriginalName { get; set; }
+
+        /// <summary>回收站内的完整路径。</summary>
+        public string Path { get; set; }
+
+        public DateTime DeletedAt { get; set; }
+
+        public string ToText()
+        {
+            return (string.IsNullOrEmpty(OriginalName) ? Name : OriginalName + "（" + Name + "）") +
+                   "  删除于 " + DeletedAt.ToString("yyyy-MM-dd HH:mm");
+        }
+    }
+
     /// <summary>
     /// 实例管理：列举、创建、删除、复制、导出与导入实例。
     /// 实例全部存放在 &lt;mc&gt;/Oxygen/instances/&lt;id&gt;/，互不干扰。
@@ -30,6 +51,9 @@ namespace Oxygen
     {
         /// <summary>导出目录：&lt;mc&gt;/Oxygen/exports。</summary>
         public const string ExportFolderName = "exports";
+
+        /// <summary>回收站目录：&lt;mc&gt;/Oxygen/trash（删除实例默认移入这里）。</summary>
+        public const string TrashFolderName = "trash";
 
         private readonly LauncherOptions _options;
 
@@ -94,17 +118,126 @@ namespace Oxygen
         /// <summary>删除实例（连同其目录与所有 Mod/存档）。</summary>
         public bool Delete(string id)
         {
+            return Delete(id, false);
+        }
+
+        /// <summary>
+        /// 删除实例。默认移入回收站（&lt;mc&gt;/Oxygen/trash），可随时还原；
+        /// permanent=true 时直接彻底删除。
+        /// </summary>
+        public bool Delete(string id, bool permanent)
+        {
             var inst = Get(id);
             if (inst == null) return false;
             try
             {
-                if (Directory.Exists(inst.Directory)) Directory.Delete(inst.Directory, true);
-                return true;
+                if (!Directory.Exists(inst.Directory)) return false;
+                if (permanent)
+                {
+                    Directory.Delete(inst.Directory, true);
+                    return true;
+                }
+                return MoveToTrash(inst.Directory, inst.Id) != null;
             }
             catch
             {
                 return false;
             }
+        }
+
+        /// <summary>回收站目录：&lt;mc&gt;/Oxygen/trash。</summary>
+        public string TrashDir => Path.Combine(_options.ConfigDir, TrashFolderName);
+
+        /// <summary>把实例目录移入回收站，返回回收站内路径；失败返回 null。</summary>
+        private string MoveToTrash(string instanceDir, string id)
+        {
+            Util.EnsureDirectory(TrashDir);
+            var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+            var target = Path.Combine(TrashDir, (id ?? "instance") + "-" + stamp);
+            var n = 2;
+            while (Directory.Exists(target)) target = Path.Combine(TrashDir, (id ?? "instance") + "-" + stamp + "-" + n++);
+            Directory.Move(instanceDir, target);
+            return target;
+        }
+
+        /// <summary>列出回收站中的实例（按删除时间倒序）。</summary>
+        public List<TrashEntry> ListTrash()
+        {
+            var list = new List<TrashEntry>();
+            if (!Directory.Exists(TrashDir)) return list;
+            foreach (var dir in Directory.GetDirectories(TrashDir))
+            {
+                try
+                {
+                    var name = Path.GetFileName(dir);
+                    var cfg = InstanceConfig.Load(Path.Combine(dir, Instance.ConfigFileName));
+                    list.Add(new TrashEntry
+                    {
+                        Name = name,
+                        Path = dir,
+                        OriginalName = cfg != null ? cfg.Name : null,
+                        DeletedAt = Directory.GetCreationTime(dir)
+                    });
+                }
+                catch { /* 跳过损坏的回收站条目 */ }
+            }
+            return list.OrderByDescending(e => e.DeletedAt).ToList();
+        }
+
+        /// <summary>从回收站还原实例（回收站条目名或原名）；同名实例已存在时自动追加序号。</summary>
+        public Instance RestoreFromTrash(string nameOrOriginalName, string newName = null)
+        {
+            var entry = ListTrash().FirstOrDefault(e =>
+                string.Equals(e.Name, nameOrOriginalName, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(e.OriginalName, nameOrOriginalName, StringComparison.OrdinalIgnoreCase));
+            if (entry == null) throw new ArgumentException("回收站中没有该实例: " + nameOrOriginalName, nameof(nameOrOriginalName));
+
+            var cfg = InstanceConfig.Load(Path.Combine(entry.Path, Instance.ConfigFileName));
+            var displayName = string.IsNullOrWhiteSpace(newName)
+                ? (cfg != null && !string.IsNullOrWhiteSpace(cfg.Name) ? cfg.Name : entry.Name)
+                : newName.Trim();
+            var newId = UniqueId(Slug(displayName));
+            var newDir = Path.Combine(RootDir, newId);
+
+            Util.EnsureDirectory(RootDir);
+            Directory.Move(entry.Path, newDir);
+
+            var inst = Instance.FromDirectory(newDir);
+            if (inst == null) throw new IOException("还原后无法读取实例: " + newDir);
+            inst.Config.Name = displayName;
+            inst.Save();
+            return inst;
+        }
+
+        /// <summary>清空回收站（彻底删除其中所有实例）。</summary>
+        public int EmptyTrash()
+        {
+            if (!Directory.Exists(TrashDir)) return 0;
+            var count = 0;
+            foreach (var dir in Directory.GetDirectories(TrashDir))
+            {
+                try { Directory.Delete(dir, true); count++; } catch { }
+            }
+            return count;
+        }
+
+        /// <summary>彻底删除回收站中超过指定天数的实例，返回删除数量。</summary>
+        public int PurgeTrash(int olderThanDays)
+        {
+            if (!Directory.Exists(TrashDir) || olderThanDays <= 0) return 0;
+            var cutoff = DateTime.Now.AddDays(-olderThanDays);
+            var count = 0;
+            foreach (var dir in Directory.GetDirectories(TrashDir))
+            {
+                try
+                {
+                    if (Directory.GetCreationTime(dir) >= cutoff) continue;
+                    Directory.Delete(dir, true);
+                    count++;
+                }
+                catch { }
+            }
+            return count;
         }
 
         /// <summary>复制实例（含 Mod、配置、存档），返回新实例。</summary>

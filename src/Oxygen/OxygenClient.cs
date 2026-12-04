@@ -698,6 +698,37 @@ namespace Oxygen
             return Instances.Import(zipPath, newName, progress);
         }
 
+        /// <summary>把实例导出为 Modrinth 整合包（.mrpack），可直接分享。</summary>
+        public Task<ModpackExportResult> ExportInstanceAsMrpackAsync(string instanceId, string destPath = null,
+            string summary = null, IProgress<string> progress = null,
+            CancellationToken ct = default(CancellationToken))
+        {
+            var inst = Instances.Get(instanceId);
+            if (inst == null) throw new ArgumentException("实例不存在: " + instanceId, nameof(instanceId));
+            return ModpackExporter.ExportAsync(Downloader, inst.Directory, inst.Name, inst.Config.VersionId,
+                inst.Config.Loader, inst.Config.LoaderVersion, destPath, summary, progress, ct);
+        }
+
+        /// <summary>列出某个 mods 目录中的 Mod 及其启用状态。</summary>
+        public List<ModFileInfo> ListMods(string modsDir)
+        {
+            return ModToggle.List(modsDir);
+        }
+
+        /// <summary>启用 / 禁用某个 Mod（改名 .jar ↔ .jar.disabled）。</summary>
+        public bool SetModEnabled(string modsDir, string fileName, bool enabled)
+        {
+            return ModToggle.SetEnabled(modsDir, fileName, enabled);
+        }
+
+        /// <summary>启用 / 禁用实例中的 Mod。</summary>
+        public bool SetInstanceModEnabled(string instanceId, string fileName, bool enabled)
+        {
+            var inst = Instances.Get(instanceId);
+            if (inst == null) throw new ArgumentException("实例不存在: " + instanceId, nameof(instanceId));
+            return ModToggle.SetEnabled(inst.EffectiveModsDir(Options), fileName, enabled);
+        }
+
         // ===== 启动日志（结构化记录） =====
 
         /// <summary>列举某个游戏目录下最近的启动记录（launch-*.json，按时间倒序）。</summary>

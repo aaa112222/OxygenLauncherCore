@@ -175,6 +175,10 @@ namespace Oxygen.Cli
                     PreflightCommand(client, parsed);
                     break;
 
+                case "mod":
+                    ModCommand(client, parsed);
+                    break;
+
                 case "java-download":
                     await JavaDownloadAsync(client, parsed, progress, ct);
                     break;
@@ -858,8 +862,61 @@ namespace Oxygen.Cli
 
                 case "delete":
                     {
-                        var id = a.Required(1, "instance delete <id>");
-                        Console.WriteLine(client.Instances.Delete(id) ? "已删除实例 " + id : "删除失败或实例不存在: " + id);
+                        var id = a.Required(1, "instance delete <id> [--permanent]");
+                        if (a.Has("--permanent"))
+                            Console.WriteLine(client.Instances.Delete(id, true) ? "已永久删除实例 " + id : "删除失败或实例不存在: " + id);
+                        else
+                            Console.WriteLine(client.Instances.Delete(id)
+                                ? "已把实例 " + id + " 移入回收站（instance trash restore 可还原）"
+                                : "删除失败或实例不存在: " + id);
+                        break;
+                    }
+
+                case "rename":
+                    {
+                        var id = a.Required(1, "instance rename <id> <新名称>");
+                        var newName = a.Required(2, "instance rename <id> <新名称>");
+                        var inst = client.Instances.Get(id);
+                        if (inst == null) { Console.Error.WriteLine("实例不存在: " + id); break; }
+                        inst.Rename(newName);
+                        Console.WriteLine("已重命名为 " + inst.Name + "（" + inst.Id + "）");
+                        break;
+                    }
+
+                case "trash":
+                    {
+                        var action = (a.Positional(1) ?? "list").ToLowerInvariant();
+                        switch (action)
+                        {
+                            case "list":
+                                {
+                                    var entries = client.Instances.ListTrash();
+                                    if (entries.Count == 0) { Console.WriteLine("回收站为空"); break; }
+                                    Console.WriteLine("回收站共 " + entries.Count + " 项:");
+                                    foreach (var e in entries) Console.WriteLine("  " + e.ToText());
+                                    break;
+                                }
+                            case "restore":
+                                {
+                                    var key = a.Required(2, "instance trash restore <名称或目录名> [新名称]");
+                                    var inst = client.Instances.RestoreFromTrash(key, a.Positional(3));
+                                    Console.WriteLine("已还原为实例 " + inst.Id + "（" + inst.Name + "）");
+                                    break;
+                                }
+                            case "empty":
+                                Console.WriteLine("已清空回收站，移除 " + client.Instances.EmptyTrash() + " 项");
+                                break;
+                            case "purge":
+                                {
+                                    var days = int.Parse(a.Required(2, "instance trash purge <天数>"));
+                                    Console.WriteLine("已清理 " + client.Instances.PurgeTrash(days) + " 项超过 " + days + " 天的回收站条目");
+                                    break;
+                                }
+                            default:
+                                Console.Error.WriteLine("未知子命令: instance trash " + action +
+                                                        "（可用 list/restore/empty/purge）");
+                                break;
+                        }
                         break;
                     }
 
@@ -944,6 +1001,15 @@ namespace Oxygen.Cli
                         break;
                     }
 
+                case "export-mrpack":
+                    {
+                        var id = a.Required(1, "instance export-mrpack <id> [输出.mrpack路径] [--summary 简介]");
+                        var result = await client.ExportInstanceAsMrpackAsync(id, a.Positional(2), a.Get("--summary"), p, ct)
+                            .ConfigureAwait(false);
+                        Console.WriteLine(result.ToText());
+                        break;
+                    }
+
                 case "launch":
                     {
                         var id = a.Required(1, "instance launch <id>");
@@ -971,6 +1037,66 @@ namespace Oxygen.Cli
                 ? ModPreflight.Run(client.Options, inst.EffectiveModsDir(client.Options), inst.Config.Loader)
                 : ModPreflight.Run(client.Options, target);
             Console.WriteLine(result.ToText());
+        }
+
+        private static void ModCommand(OxygenClient client, ArgSet a)
+        {
+            var action = (a.Positional(0) ?? "list").ToLowerInvariant();
+            var target = a.Positional(1);
+            if (string.IsNullOrEmpty(target))
+            {
+                Console.Error.WriteLine("用法: mod <list|enable|disable|enable-all|disable-all> <实例id 或 mods 目录> [文件名]");
+                return;
+            }
+
+            var inst = client.Instances.Get(target);
+            var modsDir = inst != null ? inst.EffectiveModsDir(client.Options) : target;
+            if (!Directory.Exists(modsDir))
+            {
+                Console.Error.WriteLine("mods 目录不存在: " + modsDir);
+                return;
+            }
+
+            switch (action)
+            {
+                case "list":
+                    {
+                        var mods = ModToggle.List(modsDir);
+                        if (mods.Count == 0) { Console.WriteLine("mods 目录中没有 Mod: " + modsDir); break; }
+                        var enabled = mods.Count(m => m.Enabled);
+                        Console.WriteLine("共 " + mods.Count + " 个 Mod（启用 " + enabled + "，禁用 " + (mods.Count - enabled) + "）:");
+                        foreach (var m in mods) Console.WriteLine("  " + m.ToText());
+                        break;
+                    }
+                case "enable":
+                case "disable":
+                    {
+                        var file = a.Required(2, "mod " + action + " <实例id 或 mods 目录> <文件名>");
+                        var ok = ModToggle.SetEnabled(modsDir, file, action == "enable");
+                        Console.WriteLine(ok
+                            ? "已" + (action == "enable" ? "启用 " : "禁用 ") + Path.GetFileName(file)
+                            : "未找到 Mod 文件: " + file);
+                        break;
+                    }
+                case "enable-all":
+                    Console.WriteLine("已启用 " + ModToggle.EnableAll(modsDir) + " 个 Mod");
+                    break;
+                case "disable-all":
+                    Console.WriteLine("已禁用 " + ModToggle.DisableAll(modsDir) + " 个 Mod");
+                    break;
+                default:
+                    Console.Error.WriteLine("未知子命令: mod " + action +
+                                            "（可用 list/enable/disable/enable-all/disable-all）");
+                    break;
+            }
+        }
+
+        private static bool SameBedrockAccount(BedrockAccount a, BedrockAccount b)
+        {
+            if (a == null || b == null) return false;
+            if (!string.IsNullOrEmpty(a.Xuid) && !string.IsNullOrEmpty(b.Xuid))
+                return string.Equals(a.Xuid, b.Xuid, StringComparison.OrdinalIgnoreCase);
+            return string.Equals(a.Gamertag, b.Gamertag, StringComparison.OrdinalIgnoreCase);
         }
 
         private static async Task JavaDownloadAsync(OxygenClient client, ArgSet a, IProgress<string> p, CancellationToken ct)
@@ -1154,6 +1280,91 @@ namespace Oxygen.Cli
                         var cred = await client.Bedrock.Accounts.EnsureCredentialsAsync(account, false, p, ct)
                             .ConfigureAwait(false);
                         Console.WriteLine("票据有效: " + cred.ToText());
+                        break;
+                    }
+
+                case "accounts":
+                    {
+                        var action = (a.Positional(1) ?? "list").ToLowerInvariant();
+                        var svc = client.Bedrock.Accounts;
+                        switch (action)
+                        {
+                            case "list":
+                                {
+                                    var all = svc.LoadAllAccounts();
+                                    if (all.Count == 0) { Console.WriteLine("未登录基岩版账号"); break; }
+                                    var active = svc.LoadAccount();
+                                    Console.WriteLine("基岩版账号共 " + all.Count + " 个:");
+                                    foreach (var acc in all)
+                                        Console.WriteLine("  " + acc.ToText() +
+                                                          (active != null && SameBedrockAccount(acc, active) ? "  [当前]" : ""));
+                                    break;
+                                }
+                            case "switch":
+                                {
+                                    var key = a.Required(2, "bedrock accounts switch <Gamertag 或 XUID>");
+                                    Console.WriteLine(svc.SwitchAccount(key) ? "已切换当前基岩版账号: " + key : "未找到账号: " + key);
+                                    break;
+                                }
+                            case "remove":
+                                {
+                                    var key = a.Required(2, "bedrock accounts remove <Gamertag 或 XUID>");
+                                    Console.WriteLine(svc.RemoveAccount(key) ? "已删除基岩版账号: " + key : "未找到账号: " + key);
+                                    break;
+                                }
+                            case "clear":
+                                svc.LogoutAll();
+                                Console.WriteLine("已清除全部基岩版账号与票据缓存");
+                                break;
+                            default:
+                                Console.Error.WriteLine("未知子命令: bedrock accounts " + action +
+                                                        "（可用 list/switch/remove/clear）");
+                                break;
+                        }
+                        break;
+                    }
+
+                case "servers":
+                    {
+                        var action = (a.Positional(1) ?? "list").ToLowerInvariant();
+                        var servers = client.Bedrock.Servers;
+                        switch (action)
+                        {
+                            case "list":
+                                Console.WriteLine(servers.ToText());
+                                break;
+                            case "add":
+                                {
+                                    var address = a.Required(2, "bedrock servers add <地址[:端口]> [名称] [--notes 备注]");
+                                    var entry = servers.Add(a.Positional(3), address, a.Get("--notes"));
+                                    Console.WriteLine("已添加服务器: " + entry.DisplayName + "  " + entry.Address);
+                                    break;
+                                }
+                            case "remove":
+                                {
+                                    var key = a.Required(2, "bedrock servers remove <地址或名称>");
+                                    Console.WriteLine(servers.Remove(key) ? "已删除服务器: " + key : "未找到服务器: " + key);
+                                    break;
+                                }
+                            case "rename":
+                                {
+                                    var key = a.Required(2, "bedrock servers rename <地址或名称> <新名称>");
+                                    var newName = a.Required(3, "bedrock servers rename <地址或名称> <新名称>");
+                                    Console.WriteLine(servers.Rename(key, newName) ? "已重命名为 " + newName : "未找到服务器: " + key);
+                                    break;
+                                }
+                            case "ping":
+                                {
+                                    var results = await client.Bedrock.PingSavedServersAsync(3000, ct).ConfigureAwait(false);
+                                    if (results.Count == 0) { Console.WriteLine("服务器列表为空（bedrock servers add <地址>）"); break; }
+                                    foreach (var r in results) Console.WriteLine("  " + r.ToText());
+                                    break;
+                                }
+                            default:
+                                Console.Error.WriteLine("未知子命令: bedrock servers " + action +
+                                                        "（可用 list/add/remove/rename/ping）");
+                                break;
+                        }
                         break;
                     }
 
@@ -1597,14 +1808,24 @@ namespace Oxygen.Cli
             Console.WriteLine("  curseforge install <modId> <fileId>  下载（同上，Key 取自环境变量）");
             Console.WriteLine("  modpack <file.mrpack|zip>            解包安装整合包 (--instance <dir>)");
             Console.WriteLine("  download <url> <dest>                下载任意文件");
-            Console.WriteLine("  instance list|create|delete|duplicate|export|import|info|set|launch");
+            Console.WriteLine("  instance list|create|delete|rename|duplicate|export|export-mrpack|import|info|set|launch|trash");
             Console.WriteLine("      instance create <名称> <版本> [--loader fabric] [--loader-version x]");
+            Console.WriteLine("      instance delete <id> [--permanent]         默认移入回收站（--permanent 直接永久删除）");
+            Console.WriteLine("      instance rename <id> <新名称>              重命名实例");
             Console.WriteLine("      instance export <id> [zip路径]             导出实例（instance.json/mods/config/saves）");
+            Console.WriteLine("      instance export-mrpack <id> [输出路径]      导出为 Modrinth 整合包 .mrpack（可直接分享）");
             Console.WriteLine("      instance import <zip路径> [新名称]          从 zip 导入实例（绝不覆盖已有实例）");
+            Console.WriteLine("      instance trash list|restore|empty|purge     回收站：列出 / 还原 / 清空 / 按天数清理");
+            Console.WriteLine("      instance trash restore <名称> [新名称]      从回收站还原为实例");
+            Console.WriteLine("      instance trash purge <天数>                 清理超过 N 天的回收站条目");
             Console.WriteLine("      instance set <id> java <java路径>          实例专属 Java");
             Console.WriteLine("      instance set <id> jvmargs <参数>           实例专属 JVM 参数");
             Console.WriteLine("      instance set <id> env KEY=VALUE            实例专属环境变量");
             Console.WriteLine("      instance launch <id>                       按实例配置启动");
+            Console.WriteLine("  mod list|enable|disable|enable-all|disable-all <实例id|mods目录> [文件名]");
+            Console.WriteLine("      mod list <实例id>                          列出 Mod 与启用状态（.jar ↔ .jar.disabled）");
+            Console.WriteLine("      mod disable <实例id> <文件名>              禁用单个 Mod（改名 .jar.disabled）");
+            Console.WriteLine("      mod disable-all <实例id>                   禁用全部 Mod");
             Console.WriteLine("  preflight <实例id | 游戏目录>        启动前 Mod 预校验（缺失前置 / ID 冲突）");
             Console.WriteLine("  integrity check|repair <versionId>   校验 libraries/assets/客户端 jar 的 SHA1（repair 自动重下）");
             Console.WriteLine("  backup world|game|list|restore|delete");
@@ -1620,7 +1841,11 @@ namespace Oxygen.Cli
             Console.WriteLine("  accounts list|switch|remove             多账号列表 / 切换 / 删除");
             Console.WriteLine("  java-download <主版本>               自动下载官方 Java 运行时到 runtime/");
             Console.WriteLine("  bedrock list|install|import-store|detect|detect-packages|manifest-refresh|installed");
-            Console.WriteLine("  bedrock install-package|install-url|import-instance|deploy-loader|login|login-device|account|logout|launch|crash");
+            Console.WriteLine("  bedrock install-package|install-url|import-instance|deploy-loader|login|login-device|account|accounts|logout|launch|crash");
+            Console.WriteLine("      bedrock accounts list|switch|remove|clear  基岩版多账号：列出 / 切换 / 删除 / 全部清除");
+            Console.WriteLine("      bedrock servers list|add|remove|rename|ping  基岩版服务器列表（servers.json）");
+            Console.WriteLine("      bedrock servers add <地址[:端口]> [名称]     添加并保存服务器");
+            Console.WriteLine("      bedrock servers ping                       批量 ping 已保存的服务器（人数/延迟/版本）");
             Console.WriteLine("      bedrock install <版本号>           从清单下载隔离版");
             Console.WriteLine("      bedrock install-package <文件> [版本]  从本地 .msix/.appx/.msixbundle/.zip 安装（无需商店）");
             Console.WriteLine("      bedrock install-url <直链> [版本]      从安装包直链安装（无需商店）");

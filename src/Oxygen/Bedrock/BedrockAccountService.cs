@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -54,7 +56,22 @@ namespace Oxygen.Bedrock
         }
 
         public string AuthDir => Path.Combine(_rootDir, "auth");
+
+        /// <summary>多账号存储文件（{ active, accounts[] }）。</summary>
+        public string AccountsPath => Path.Combine(AuthDir, "accounts.json");
+
+        /// <summary>旧版单账号文件；仅用于自动迁移。</summary>
         public string AccountPath => Path.Combine(AuthDir, "account.json");
+
+        /// <summary>当前激活账号的标识（XUID 或 Gamertag）；未设置时为 null。</summary>
+        public string ActiveKey
+        {
+            get
+            {
+                var store = LoadStore();
+                return store?.Active;
+            }
+        }
 
         /// <summary>最近一次成功换取并校验过的票据（内存缓存）。</summary>
         public BedrockCredentials CachedCredentials => _cached;
@@ -187,51 +204,97 @@ namespace Oxygen.Bedrock
                    cred.ExpiresAtUtc > DateTime.UtcNow.AddMinutes(5);
         }
 
-        /// <summary>读取已保存的基岩版账号（refresh_token 已解密）。</summary>
+        /// <summary>读取当前激活的基岩版账号（refresh_token 已解密）。</summary>
         public BedrockAccount LoadAccount()
         {
-            try
-            {
-                if (!File.Exists(AccountPath)) return null;
-                var record = JsonConvert.DeserializeObject<AccountRecord>(File.ReadAllText(AccountPath, Encoding.UTF8));
-                if (record == null || (string.IsNullOrEmpty(record.Xuid) && string.IsNullOrEmpty(record.RefreshTokenProtected)))
-                    return null;
-                return new BedrockAccount
-                {
-                    Xuid = record.Xuid,
-                    Gamertag = record.Gamertag,
-                    RefreshToken = Unprotect(record.RefreshTokenProtected),
-                    AccessTokenExpiresAtUtc = record.AccessTokenExpiresAtUtc,
-                    SavedAtUtc = record.SavedAtUtc
-                };
-            }
-            catch
-            {
-                return null;
-            }
+            var store = LoadStore();
+            if (store == null || store.Accounts == null || store.Accounts.Count == 0) return null;
+            var record = store.Accounts.FirstOrDefault(r => Match(r, store.Active)) ?? store.Accounts[0];
+            return ToAccount(record);
         }
 
-        /// <summary>保存基岩版账号（refresh_token 用 DPAPI 加密）。</summary>
+        /// <summary>读取全部已保存的基岩版账号（按保存顺序）。</summary>
+        public List<BedrockAccount> LoadAllAccounts()
+        {
+            var store = LoadStore();
+            if (store == null || store.Accounts == null) return new List<BedrockAccount>();
+            return store.Accounts.Select(ToAccount).Where(a => a != null).ToList();
+        }
+
+        /// <summary>把某个已保存账号设为当前账号（XUID 或 Gamertag）；找不到返回 false。</summary>
+        public bool SwitchAccount(string nameOrXuid)
+        {
+            if (string.IsNullOrWhiteSpace(nameOrXuid)) return false;
+            var store = LoadStore();
+            if (store?.Accounts == null) return false;
+            if (!store.Accounts.Any(r => Match(r, nameOrXuid))) return false;
+            store.Active = nameOrXuid;
+            WriteStore(store);
+            _cached = null;
+            return true;
+        }
+
+        /// <summary>删除指定账号（XUID 或 Gamertag）；删除当前账号时自动切到下一个。</summary>
+        public bool RemoveAccount(string nameOrXuid)
+        {
+            if (string.IsNullOrWhiteSpace(nameOrXuid)) return false;
+            var store = LoadStore();
+            if (store?.Accounts == null) return false;
+
+            var target = store.Accounts.FirstOrDefault(r => Match(r, nameOrXuid));
+            if (target == null) return false;
+            store.Accounts.Remove(target);
+
+            try { if (File.Exists(TicketPath(target.Xuid))) File.Delete(TicketPath(target.Xuid)); } catch { }
+            _cached = null;
+
+            if (Match(target, store.Active) || string.IsNullOrEmpty(store.Active))
+                store.Active = store.Accounts.Count > 0 ? (store.Accounts[0].Xuid ?? store.Accounts[0].Gamertag) : null;
+
+            if (store.Accounts.Count == 0) LogoutAll();
+            else WriteStore(store);
+            return true;
+        }
+
+        /// <summary>保存基岩版账号（按 XUID 或 Gamertag 更新已有记录）并设为当前账号。</summary>
         public void SaveAccount(BedrockAccount account)
         {
             if (account == null) throw new ArgumentNullException(nameof(account));
             Util.EnsureDirectory(AuthDir);
 
-            var record = new AccountRecord
-            {
-                Xuid = account.Xuid,
-                Gamertag = account.Gamertag,
-                RefreshTokenProtected = Protect(account.RefreshToken),
-                AccessTokenExpiresAtUtc = account.AccessTokenExpiresAtUtc,
-                SavedAtUtc = account.SavedAtUtc == default(DateTime) ? DateTime.UtcNow : account.SavedAtUtc
-            };
-            File.WriteAllText(AccountPath, JsonConvert.SerializeObject(record, Formatting.Indented), new UTF8Encoding(false));
+            var store = LoadStore() ?? new AccountFile();
+            if (store.Accounts == null) store.Accounts = new List<AccountRecord>();
+
+            var record = ToRecord(account);
+            var index = store.Accounts.FindIndex(r => SameAccount(r, record));
+            if (index >= 0) store.Accounts[index] = record;
+            else store.Accounts.Add(record);
+
+            store.Active = !string.IsNullOrEmpty(record.Xuid) ? record.Xuid : record.Gamertag;
+            WriteStore(store);
+            _cached = null;
+
+            // 迁移完成后清理旧版单账号文件
+            try { if (File.Exists(AccountPath)) File.Delete(AccountPath); } catch { }
         }
 
-        /// <summary>登出：删除账号与票据缓存。</summary>
+        /// <summary>登出当前账号（保留其他账号）。</summary>
         public void Logout()
         {
+            var account = LoadAccount();
+            if (account == null)
+            {
+                LogoutAll();
+                return;
+            }
+            RemoveAccount(!string.IsNullOrEmpty(account.Xuid) ? account.Xuid : account.Gamertag);
+        }
+
+        /// <summary>清除全部基岩版账号与票据缓存。</summary>
+        public void LogoutAll()
+        {
             _cached = null;
+            try { if (File.Exists(AccountsPath)) File.Delete(AccountsPath); } catch { }
             try { if (File.Exists(AccountPath)) File.Delete(AccountPath); } catch { }
             try
             {
@@ -240,6 +303,93 @@ namespace Oxygen.Bedrock
                         File.Delete(f);
             }
             catch { }
+        }
+
+        private AccountFile LoadStore()
+        {
+            try
+            {
+                if (File.Exists(AccountsPath))
+                {
+                    var file = JsonConvert.DeserializeObject<AccountFile>(File.ReadAllText(AccountsPath, Encoding.UTF8));
+                    if (file != null)
+                    {
+                        if (file.Accounts == null) file.Accounts = new List<AccountRecord>();
+                        return file;
+                    }
+                }
+
+                // 旧版单账号文件迁移
+                if (File.Exists(AccountPath))
+                {
+                    var single = JsonConvert.DeserializeObject<AccountRecord>(File.ReadAllText(AccountPath, Encoding.UTF8));
+                    if (single == null) return null;
+                    return new AccountFile
+                    {
+                        Active = !string.IsNullOrEmpty(single.Xuid) ? single.Xuid : single.Gamertag,
+                        Accounts = new List<AccountRecord> { single }
+                    };
+                }
+            }
+            catch
+            {
+                return null;
+            }
+            return null;
+        }
+
+        private void WriteStore(AccountFile store)
+        {
+            Util.EnsureDirectory(AuthDir);
+            if (File.Exists(AccountsPath))
+            {
+                try { File.SetAttributes(AccountsPath, FileAttributes.Normal); } catch { }
+            }
+            File.WriteAllText(AccountsPath, JsonConvert.SerializeObject(store, Formatting.Indented),
+                new UTF8Encoding(false));
+            try { new FileInfo(AccountsPath).Attributes |= FileAttributes.Hidden; } catch { }
+        }
+
+        private static bool SameAccount(AccountRecord a, AccountRecord b)
+        {
+            if (!string.IsNullOrEmpty(a.Xuid) && !string.IsNullOrEmpty(b.Xuid) &&
+                string.Equals(a.Xuid, b.Xuid, StringComparison.OrdinalIgnoreCase))
+                return true;
+            return string.Equals(a.Gamertag, b.Gamertag, StringComparison.OrdinalIgnoreCase) &&
+                   !string.IsNullOrEmpty(a.Gamertag);
+        }
+
+        private static bool Match(AccountRecord record, string key)
+        {
+            if (record == null || string.IsNullOrWhiteSpace(key)) return false;
+            return string.Equals(record.Xuid, key, StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(record.Gamertag, key, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static BedrockAccount ToAccount(AccountRecord record)
+        {
+            if (record == null) return null;
+            if (string.IsNullOrEmpty(record.Xuid) && string.IsNullOrEmpty(record.RefreshTokenProtected)) return null;
+            return new BedrockAccount
+            {
+                Xuid = record.Xuid,
+                Gamertag = record.Gamertag,
+                RefreshToken = Unprotect(record.RefreshTokenProtected),
+                AccessTokenExpiresAtUtc = record.AccessTokenExpiresAtUtc,
+                SavedAtUtc = record.SavedAtUtc
+            };
+        }
+
+        private static AccountRecord ToRecord(BedrockAccount account)
+        {
+            return new AccountRecord
+            {
+                Xuid = account.Xuid,
+                Gamertag = account.Gamertag,
+                RefreshTokenProtected = Protect(account.RefreshToken),
+                AccessTokenExpiresAtUtc = account.AccessTokenExpiresAtUtc,
+                SavedAtUtc = account.SavedAtUtc == default(DateTime) ? DateTime.UtcNow : account.SavedAtUtc
+            };
         }
 
         private string TicketPath(string xuid)
@@ -317,6 +467,12 @@ namespace Oxygen.Bedrock
             {
                 return null;
             }
+        }
+
+        private class AccountFile
+        {
+            [JsonProperty("active")] public string Active { get; set; }
+            [JsonProperty("accounts")] public List<AccountRecord> Accounts { get; set; } = new List<AccountRecord>();
         }
 
         private class AccountRecord
