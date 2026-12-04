@@ -213,6 +213,60 @@ Oxygen.Cli instance export 1.20.1-survival D:\backup\survival.zip
 Oxygen.Cli instance import D:\backup\survival.zip MyModpack
 ```
 
+### Instance trash and rename (2.3.0)
+
+`Delete` **does not destroy data by default**: the whole instance directory is moved to `<mc>/Oxygen/trash/<id>-<timestamp>` and a `trash.json` marker records the original id / name / deletion time. Only an explicit `permanent = true` (CLI `--permanent`) really deletes:
+
+```csharp
+client.Instances.Delete("1.20.1-survival");            // move to trash
+client.Instances.Delete("1.20.1-survival", true);      // delete permanently
+
+foreach (var e in client.Instances.ListTrash()) Console.WriteLine(e.ToText());
+
+var restored = client.Instances.RestoreFromTrash("1.20.1-survival");  // trash dir name / original id / original name all work
+Console.WriteLine(restored.Id + " " + restored.Name);
+
+client.Instances.EmptyTrash();          // empty the whole trash
+client.Instances.PurgeTrash(30);        // only purge entries older than 30 days
+```
+
+- Restoring when a same-named instance exists appends a suffix to the new id and never overwrites
+- The restored id prefers the original id, and the display name in `instance.json` is preserved
+- Rename only changes the display name, never the instance directory id: `inst.Rename("Survival")`
+
+```powershell
+Oxygen.Cli instance rename 1.20.1-survival Survival
+Oxygen.Cli instance delete 1.20.1-survival
+Oxygen.Cli instance delete 1.20.1-survival --permanent
+Oxygen.Cli instance trash list
+Oxygen.Cli instance trash restore 1.20.1-survival
+Oxygen.Cli instance trash empty
+Oxygen.Cli instance trash purge 30
+```
+
+### Export as a standard .mrpack (2.3.0)
+
+`ExportInstanceAsMrpackAsync` turns an instance back into a Modrinth pack that can be uploaded, shared, and installed by any launcher supporting `.mrpack`:
+
+```csharp
+var pack = await client.ExportInstanceAsMrpackAsync("1.20.1-survival", @"D:\packs\survival.mrpack");
+Console.WriteLine(pack.ToText());
+```
+
+What it produces:
+
+- `modrinth.index.json`: `formatVersion` / `game` / `name` / `files[]` / `dependencies` (`minecraft` plus `fabric-loader` / `quilt-loader` / `forge` / `neoforge`)
+- `mods/*.jar` are looked up on Modrinth by SHA1; a hit is recorded as `downloads` / `hashes` / `fileSize` only (small and reproducible)
+- Unrecognised custom jars plus `config` / `resourcepacks` / `shaderpacks` / `defaultconfigs` go into `overrides/`
+- An existing destination file causes an error — never overwritten
+
+Round-trip check: `Oxygen.Cli modpack <file.mrpack> --instance <dir>` mirrors the export logic exactly.
+
+```powershell
+Oxygen.Cli instance export-mrpack 1.20.1-survival D:\packs\survival.mrpack
+Oxygen.Cli instance export-mrpack 1.20.1-survival --summary "Lightweight survival pack"
+```
+
 ---
 
 ## Mod preflight (2.0.0)
@@ -228,6 +282,31 @@ if (result.HasErrors) Console.WriteLine(result.ToText());
 ```
 
 When `LaunchSettings.PreflightMode` is `Block`, errors abort the launch by throwing; `Warn` only reports them.
+
+## Mod enable / disable (2.3.0)
+
+Toggling is purely filename-based, `.jar` ↔ `.jar.disabled`, with no state file, so it stays consistent with game loading, mod preflight and memory advice: a disabled mod is never loaded, and preflight no longer reports its missing dependencies.
+
+```csharp
+var mods = client.ListMods("1.20.1-survival");        // ModFileInfo: FileName / Enabled / Size
+client.SetModEnabled("1.20.1-survival", "sodium.jar", false);   // → sodium.jar.disabled
+client.SetModEnabled("1.20.1-survival", "sodium.jar.disabled", true);
+
+client.SetInstanceModEnabled("1.20.1-survival", false);   // disable all
+client.SetInstanceModEnabled("1.20.1-survival", true);    // enable all
+```
+
+- Passing an already-disabled name (`xxx.jar.disabled`) also matches, so callers never build the suffix themselves
+- A missing target file returns `false` instead of silently creating one
+- The directory argument may be an instance id or a plain `mods` directory
+
+```powershell
+Oxygen.Cli mod list 1.20.1-survival
+Oxygen.Cli mod disable 1.20.1-survival sodium.jar
+Oxygen.Cli mod enable 1.20.1-survival sodium.jar
+Oxygen.Cli mod disable-all 1.20.1-survival
+Oxygen.Cli mod enable-all 1.20.1-survival
+```
 
 ---
 
@@ -299,6 +378,30 @@ Directories such as `mods` / `config` / `resource_packs` are outside the transac
 - `EnsureCredentialsAsync` tries in-memory cache → silent refresh via refresh_token → unexpired access_token, throwing `reauth_required` when all fail;
 - call it once before launch to guarantee a valid account ticket; entitlement checks are done by the game itself — the core never fakes permissions.
 
+### Bedrock multi-account (2.3.0)
+
+Account storage was upgraded from a single account to the same `{ active, accounts[] }` layout as Java Edition, stored at `<bedrock>/auth/accounts.json`; a legacy single-account `account.json` is migrated to the new layout on first read and then removed:
+
+```csharp
+foreach (var acc in client.Bedrock.Accounts.LoadAllAccounts())
+    Console.WriteLine(acc.ToText());
+
+client.Bedrock.Accounts.SwitchAccount("Steve");   // Gamertag or XUID
+client.Bedrock.Accounts.RemoveAccount("Alex");    // removing the active one switches to the next
+client.Bedrock.Accounts.LogoutAll();              // clear every account and ticket
+```
+
+- Each account's `refresh_token` is encrypted independently with DPAPI (CurrentUser) and the file is marked hidden
+- Ticket caches are stored per XUID (`ticket-<xuid>.json`), so switching accounts never mixes tickets
+- `SaveAccount` upserts by XUID / Gamertag, so signing in twice never creates duplicates
+
+```powershell
+Oxygen.Cli bedrock accounts list
+Oxygen.Cli bedrock accounts switch Steve
+Oxygen.Cli bedrock accounts remove Alex
+Oxygen.Cli bedrock accounts clear
+```
+
 ### Server status ping (2.3.0)
 
 Bedrock uses the RakNet UDP protocol (Unconnected Ping / Pong), completely different from the Java TCP ping, and the core ships an independent implementation:
@@ -317,6 +420,33 @@ foreach (var s in many) Console.WriteLine(s.ToText());
 
 ```powershell
 Oxygen.Cli bedrock ping play.example.com 1.2.3.4:19132
+```
+
+### Bedrock server list (2.3.0)
+
+Mirroring Java Edition's `servers.dat` management, Bedrock persists its own JSON list at `<bedrock>/servers.json`, wired straight into the RakNet ping above:
+
+```csharp
+var servers = client.Bedrock.Servers;                     // BedrockServerList
+servers.Add("Survival", "play.example.com:19132", "Main city");
+servers.Rename("Survival", "Main");
+servers.Remove("play.example.com:19132");                 // name or address both work
+servers.Save();
+
+var results = await client.Bedrock.PingSavedServersAsync(3000);
+foreach (var r in results) Console.WriteLine(r.ToText());  // name + online/players/latency/version
+```
+
+- Entries carry `Name` / `Address` / `Notes` / `Hidden`; `DisplayName` falls back to the address when the name is blank
+- Ports may be omitted (default 19132) and `[IPv6]:port` is supported
+- Batch ping runs concurrently while preserving list order, and an offline server never aborts the whole batch
+
+```powershell
+Oxygen.Cli bedrock servers list
+Oxygen.Cli bedrock servers add play.example.com:19132 Survival
+Oxygen.Cli bedrock servers rename Survival Main
+Oxygen.Cli bedrock servers remove Main
+Oxygen.Cli bedrock servers ping
 ```
 
 ### No Microsoft Store? No problem
@@ -988,17 +1118,33 @@ src/Oxygen/
   MemoryAdvisor.cs       Automatic memory allocation
   Diagnostics/           Log reading, crash rule library, diagnosis results, launch-*.json launch records
   Loaders/               Fabric/Quilt/Forge/NeoForge/OptiFine
-  Mods/                  Modrinth / CurseForge / modpacks / ModPreflight checks
+  Mods/                  Modrinth / CurseForge / modpacks / ModPreflight checks / ModToggle / ModpackExporter
   Net/                   Proxy settings (ProxySettings), auth endpoints and relay (AuthEndpoints)
-  Instances/             Instance model, manager and export/import
+  Instances/             Instance model, manager, export/import, trash
   Java/                  Automatic Java runtime download
   Authentication/        Microsoft / remote connect / offline / external login, multi-account store, authlib-injector
   Integrity/             SHA1 verification and repair of libraries / assets / client jar
   Backup/                World and game-directory backups (incremental, chained restore, never overwrite)
   Servers/               servers.dat (NBT) read/write and batch server ping
-  Bedrock/               Package detection/manifest/instances/loaders/account tickets/launch/crash parsing/RakNet ping
+  Bedrock/               Package detection/manifest/instances/loaders/multi-account tickets/server list/launch/crash parsing/RakNet ping
 src/Oxygen.Cli/          Command-line entry point
 ```
+
+---
+
+## Runtime directory layout
+
+| Path | Contents |
+|---|---|
+| `<mc>/Oxygen/instances/<id>/` | Instance directory (`instance.json` / `mods` / `config` / `saves`) |
+| `<mc>/Oxygen/exports/` | Instance export zips and `.mrpack` output |
+| `<mc>/Oxygen/trash/<id>-<time>/` | Trash entries (with the `trash.json` marker) |
+| `<mc>/Oxygen/backup/` | World / game-directory backups |
+| `<mc>/Oxygen/logs/` | `game-*.log` and `launch-*.json` |
+| `<mc>/Oxygen/reports/` | Crash diagnosis reports |
+| `<bedrock>/auth/accounts.json` | Bedrock multi-account store (`{ active, accounts[] }`) |
+| `<bedrock>/auth/ticket-<xuid>.json` | Per-account ticket cache |
+| `<bedrock>/servers.json` | Bedrock server list |
 
 ---
 

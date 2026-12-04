@@ -213,6 +213,60 @@ Oxygen.Cli instance export 1.20.1-survival D:\backup\survival.zip
 Oxygen.Cli instance import D:\backup\survival.zip 我的整合包
 ```
 
+### 实例回收站与重命名（2.3.0）
+
+`Delete` 默认**不删数据**，而是把整个实例目录移动到 `<mc>/Oxygen/trash/<id>-<时间戳>`，并在目录内写一份 `trash.json` 记录原 id / 原名称 / 删除时间。只有显式传 `permanent = true`（CLI 的 `--permanent`）才会真正删除：
+
+```csharp
+client.Instances.Delete("1.20.1-survival");            // 移入回收站
+client.Instances.Delete("1.20.1-survival", true);      // 永久删除
+
+foreach (var e in client.Instances.ListTrash()) Console.WriteLine(e.ToText());
+
+var restored = client.Instances.RestoreFromTrash("1.20.1-survival");  // 回收站目录名 / 原 id / 原名均可
+Console.WriteLine(restored.Id + " " + restored.Name);
+
+client.Instances.EmptyTrash();          // 清空
+client.Instances.PurgeTrash(30);        // 只清理超过 30 天的条目
+```
+
+- 还原时若已有同名实例，自动追加序号生成新 id，绝不覆盖
+- 还原后 id 优先沿用原 id，`instance.json` 里的显示名保持不变
+- 重命名只改显示名，实例目录 id 不变：`inst.Rename("生存服")`
+
+```powershell
+Oxygen.Cli instance rename 1.20.1-survival 生存服
+Oxygen.Cli instance delete 1.20.1-survival
+Oxygen.Cli instance delete 1.20.1-survival --permanent
+Oxygen.Cli instance trash list
+Oxygen.Cli instance trash restore 1.20.1-survival
+Oxygen.Cli instance trash empty
+Oxygen.Cli instance trash purge 30
+```
+
+### 导出为标准 .mrpack（2.3.0）
+
+`ExportInstanceAsMrpackAsync` 把实例反向生成 Modrinth 整合包，可直接上传 / 分享，也能被任何支持 `.mrpack` 的启动器安装：
+
+```csharp
+var pack = await client.ExportInstanceAsMrpackAsync("1.20.1-survival", @"D:\packs\survival.mrpack");
+Console.WriteLine(pack.ToText());
+```
+
+生成内容：
+
+- `modrinth.index.json`：`formatVersion` / `game` / `name` / `files[]` / `dependencies`（`minecraft` + `fabric-loader` / `quilt-loader` / `forge` / `neoforge`）
+- `mods/*.jar` 先按 SHA1 反查 Modrinth，命中则只记录 `downloads` / `hashes` / `fileSize`（体积小、可复现）
+- 未命中的自定义 jar，以及 `config` / `resourcepacks` / `shaderpacks` / `defaultconfigs` 全部打进 `overrides/`
+- 目标文件已存在时直接报错，绝不覆盖
+
+回装验证：`Oxygen.Cli modpack <file.mrpack> --instance <目录>` 与导出逻辑双向对齐。
+
+```powershell
+Oxygen.Cli instance export-mrpack 1.20.1-survival D:\packs\survival.mrpack
+Oxygen.Cli instance export-mrpack 1.20.1-survival --summary "轻量生存整合"
+```
+
 ---
 
 ## Mod 预校验（2.0.0）
@@ -228,6 +282,31 @@ if (result.HasErrors) Console.WriteLine(result.ToText());
 ```
 
 `LaunchSettings.PreflightMode` 为 `Block` 时，存在错误会直接抛出异常中止启动；`Warn` 仅提示。
+
+## Mod 启用 / 禁用（2.3.0）
+
+启停完全基于文件名后缀 `.jar` ↔ `.jar.disabled`，不写任何状态文件，因此与游戏加载、Mod 预校验、内存建议天然一致：被禁用的 Mod 游戏不会加载，预校验也不会再报告它的缺失前置。
+
+```csharp
+var mods = client.ListMods("1.20.1-survival");        // ModFileInfo：FileName / Enabled / Size
+client.SetModEnabled("1.20.1-survival", "sodium.jar", false);   // → sodium.jar.disabled
+client.SetModEnabled("1.20.1-survival", "sodium.jar.disabled", true);
+
+client.SetInstanceModEnabled("1.20.1-survival", false);   // 全部禁用
+client.SetInstanceModEnabled("1.20.1-survival", true);    // 全部启用
+```
+
+- 传入已禁用的文件名（`xxx.jar.disabled`）同样能命中，不需要调用方自己拼后缀
+- 目标文件不存在时返回 `false`，不会静默创建文件
+- 目录参数既可以是实例 id，也可以是直接的 `mods` 目录
+
+```powershell
+Oxygen.Cli mod list 1.20.1-survival
+Oxygen.Cli mod disable 1.20.1-survival sodium.jar
+Oxygen.Cli mod enable 1.20.1-survival sodium.jar
+Oxygen.Cli mod disable-all 1.20.1-survival
+Oxygen.Cli mod enable-all 1.20.1-survival
+```
 
 ---
 
@@ -299,6 +378,30 @@ Console.WriteLine(diagnosis.ToText());
 - `EnsureCredentialsAsync` 依次尝试内存缓存 → refresh_token 静默刷新 → 未过期 access_token，全部失效时抛 `reauth_required`；
 - 启动前调用一次即可保证账号票据有效；版权校验由游戏本身完成，核心不伪造权限。
 
+### 基岩版多账号（2.3.0）
+
+账号存储从单账号升级为与 Java 版一致的 `{ active, accounts[] }` 结构，文件为 `<bedrock>/auth/accounts.json`；旧版单账号 `account.json` 首次读取时自动迁移为新结构并清理旧文件：
+
+```csharp
+foreach (var acc in client.Bedrock.Accounts.LoadAllAccounts())
+    Console.WriteLine(acc.ToText());
+
+client.Bedrock.Accounts.SwitchAccount("Steve");   // Gamertag 或 XUID
+client.Bedrock.Accounts.RemoveAccount("Alex");    // 删除当前账号时自动切到下一个
+client.Bedrock.Accounts.LogoutAll();              // 清除全部账号与票据
+```
+
+- 每个账号的 `refresh_token` 独立用 DPAPI（CurrentUser）加密落盘，文件标记为隐藏
+- 票据缓存按 XUID 分文件保存（`ticket-<xuid>.json`），切换账号不会串票
+- `SaveAccount` 按 XUID / Gamertag upsert，重复登录同一账号不会产生重复条目
+
+```powershell
+Oxygen.Cli bedrock accounts list
+Oxygen.Cli bedrock accounts switch Steve
+Oxygen.Cli bedrock accounts remove Alex
+Oxygen.Cli bedrock accounts clear
+```
+
 ### 服务器状态 ping（2.3.0）
 
 基岩版使用 RakNet UDP 协议（Unconnected Ping / Pong），与 Java 版 TCP ping 完全不同，核心内置了独立实现：
@@ -317,6 +420,33 @@ foreach (var s in many) Console.WriteLine(s.ToText());
 
 ```powershell
 Oxygen.Cli bedrock ping play.example.com 1.2.3.4:19132
+```
+
+### 基岩版服务器列表（2.3.0）
+
+与 Java 版 `servers.dat` 管理对齐，基岩版用独立 JSON 持久化到 `<bedrock>/servers.json`，并与上面的 RakNet ping 直接对接：
+
+```csharp
+var servers = client.Bedrock.Servers;                     // BedrockServerList
+servers.Add("生存服", "play.example.com:19132", "主城");
+servers.Rename("生存服", "主城服");
+servers.Remove("play.example.com:19132");                 // 名称或地址均可
+servers.Save();
+
+var results = await client.Bedrock.PingSavedServersAsync(3000);
+foreach (var r in results) Console.WriteLine(r.ToText());  // 名称 + 在线/人数/延迟/版本
+```
+
+- 条目包含 `Name` / `Address` / `Notes` / `Hidden`，`DisplayName` 在名称留空时回退到地址
+- 地址可省略端口，缺省 19132；支持 `[IPv6]:port`
+- 批量 ping 并发执行且顺序与列表一致，离线服务器不会中断整批查询
+
+```powershell
+Oxygen.Cli bedrock servers list
+Oxygen.Cli bedrock servers add play.example.com:19132 生存服
+Oxygen.Cli bedrock servers rename 生存服 主城服
+Oxygen.Cli bedrock servers remove 主城服
+Oxygen.Cli bedrock servers ping
 ```
 
 ### 没有微软商店怎么办
@@ -988,17 +1118,33 @@ src/Oxygen/
   MemoryAdvisor.cs       内存自动分配
   Diagnostics/           日志读取、崩溃规则库、诊断结果、launch-*.json 启动记录
   Loaders/               Fabric/Quilt/Forge/NeoForge/OptiFine
-  Mods/                  Modrinth / CurseForge / 整合包 / ModPreflight 预校验
+  Mods/                  Modrinth / CurseForge / 整合包 / ModPreflight 预校验 / ModToggle 启停 / ModpackExporter
   Net/                   代理设置（ProxySettings）、认证端点与中转（AuthEndpoints）
-  Instances/             实例模型、管理器与导出/导入
+  Instances/             实例模型、管理器、导出/导入、回收站
   Java/                  Java 运行时自动下载
   Authentication/        微软 / 远程连接 / 离线 / 外置登录、多账号存储、authlib-injector
   Integrity/             libraries / assets / 客户端 jar 的 SHA1 校验与修复
   Backup/                存档与游戏目录备份（增量、链式恢复、绝不覆盖）
   Servers/               servers.dat（NBT）读写与服务器批量 ping
-  Bedrock/               包识别/自持清单/实例/加载器/账号票据/启动/崩溃解析/RakNet ping
+  Bedrock/               包识别/自持清单/实例/加载器/多账号票据/服务器列表/启动/崩溃解析/RakNet ping
 src/Oxygen.Cli/          命令行入口
 ```
+
+---
+
+## 目录结构（运行时）
+
+| 路径 | 内容 |
+|---|---|
+| `<mc>/Oxygen/instances/<id>/` | 实例目录（`instance.json` / `mods` / `config` / `saves`） |
+| `<mc>/Oxygen/exports/` | 实例导出 zip 与 `.mrpack` 输出 |
+| `<mc>/Oxygen/trash/<id>-<时间>/` | 回收站条目（含 `trash.json` 标记） |
+| `<mc>/Oxygen/backup/` | 存档 / 游戏目录备份 |
+| `<mc>/Oxygen/logs/` | `game-*.log` 与 `launch-*.json` |
+| `<mc>/Oxygen/reports/` | 崩溃诊断报告 |
+| `<bedrock>/auth/accounts.json` | 基岩版多账号（`{ active, accounts[] }`） |
+| `<bedrock>/auth/ticket-<xuid>.json` | 按账号隔离的票据缓存 |
+| `<bedrock>/servers.json` | 基岩版服务器列表 |
 
 ---
 

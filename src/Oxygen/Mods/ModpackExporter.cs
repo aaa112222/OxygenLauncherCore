@@ -26,8 +26,8 @@ namespace Oxygen.Mods
         {
             return "已导出整合包 " + Name + " → " + FilePath +
                    "（" + (Size / 1048576.0).ToString("F1") + " MB，" +
-                   FileCount + " 个引用文件，" + OverrideCount + " 个覆盖文件" +
-                   (SkippedCount > 0 ? "，" + SkippedCount + " 个无法识别（已跳过）" : "") + "）";
+                   FileCount + " 个 Modrinth 引用，" + OverrideCount + " 个覆盖文件" +
+                   (SkippedCount > 0 ? "，其中 " + SkippedCount + " 个 Mod 未收录 Modrinth（已放入 overrides）" : "") + "）";
         }
     }
 
@@ -161,7 +161,7 @@ namespace Oxygen.Mods
                 SkippedCount = skipped,
                 Size = new FileInfo(destPath).Length
             };
-            progress?.Report(result.ToText());
+            progress?.Report("写入完成: " + Path.GetFileName(destPath));
             return result;
         }
 

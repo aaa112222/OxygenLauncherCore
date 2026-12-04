@@ -844,7 +844,9 @@ namespace Oxygen.Cli
                             var last = inst.Config.LastPlayed.HasValue
                                 ? inst.Config.LastPlayed.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm")
                                 : "从未";
-                            Console.WriteLine("  " + inst.Id + "  [" + inst.Config.VersionId + "/" + inst.Config.Loader +
+                            Console.WriteLine("  " + inst.Id +
+                                              (inst.Name != inst.Id ? "（" + inst.Name + "）" : "") +
+                                              "  [" + inst.Config.VersionId + "/" + inst.Config.Loader +
                                               "]  Java: " + (inst.Config.JavaPath ?? "自动") +
                                               "  上次游玩: " + last);
                         }
@@ -1051,6 +1053,11 @@ namespace Oxygen.Cli
 
             var inst = client.Instances.Get(target);
             var modsDir = inst != null ? inst.EffectiveModsDir(client.Options) : target;
+            if (Directory.Exists(modsDir) && !Directory.GetFiles(modsDir, "*.jar*", SearchOption.TopDirectoryOnly).Any())
+            {
+                var nested = Path.Combine(modsDir, "mods");
+                if (Directory.Exists(nested)) modsDir = nested;
+            }
             if (!Directory.Exists(modsDir))
             {
                 Console.Error.WriteLine("mods 目录不存在: " + modsDir);

@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Text;
 using System.Text.RegularExpressions;
+using Newtonsoft.Json;
 
 namespace Oxygen
 {
@@ -27,6 +29,9 @@ namespace Oxygen
     {
         /// <summary>回收站目录名（id-时间戳）。</summary>
         public string Name { get; set; }
+
+        /// <summary>删除前的实例 id（目录名）。</summary>
+        public string OriginalId { get; set; }
 
         /// <summary>删除前的实例显示名。</summary>
         public string OriginalName { get; set; }
@@ -148,6 +153,16 @@ namespace Oxygen
         /// <summary>回收站目录：&lt;mc&gt;/Oxygen/trash。</summary>
         public string TrashDir => Path.Combine(_options.ConfigDir, TrashFolderName);
 
+        /// <summary>回收站条目标记文件（记录原 id / 名称 / 删除时间）。</summary>
+        private const string TrashMarkerFileName = "trash.json";
+
+        private class TrashMarker
+        {
+            [JsonProperty("id")] public string Id { get; set; }
+            [JsonProperty("name")] public string Name { get; set; }
+            [JsonProperty("deletedAtUtc")] public DateTime DeletedAtUtc { get; set; }
+        }
+
         /// <summary>把实例目录移入回收站，返回回收站内路径；失败返回 null。</summary>
         private string MoveToTrash(string instanceDir, string id)
         {
@@ -157,6 +172,19 @@ namespace Oxygen
             var n = 2;
             while (Directory.Exists(target)) target = Path.Combine(TrashDir, (id ?? "instance") + "-" + stamp + "-" + n++);
             Directory.Move(instanceDir, target);
+            try
+            {
+                var cfg = InstanceConfig.Load(Path.Combine(target, Instance.ConfigFileName));
+                var marker = new TrashMarker
+                {
+                    Id = id,
+                    Name = cfg != null && !string.IsNullOrWhiteSpace(cfg.Name) ? cfg.Name : id,
+                    DeletedAtUtc = DateTime.UtcNow
+                };
+                File.WriteAllText(Path.Combine(target, TrashMarkerFileName),
+                    JsonConvert.SerializeObject(marker, Formatting.Indented), Encoding.UTF8);
+            }
+            catch { /* 标记写入失败不影响回收站本身 */ }
             return target;
         }
 
@@ -170,13 +198,21 @@ namespace Oxygen
                 try
                 {
                     var name = Path.GetFileName(dir);
+                    var marker = ReadMarker(dir);
                     var cfg = InstanceConfig.Load(Path.Combine(dir, Instance.ConfigFileName));
                     list.Add(new TrashEntry
                     {
                         Name = name,
                         Path = dir,
-                        OriginalName = cfg != null ? cfg.Name : null,
-                        DeletedAt = Directory.GetCreationTime(dir)
+                        OriginalId = marker != null && !string.IsNullOrEmpty(marker.Id)
+                            ? marker.Id
+                            : Regex.Replace(name, @"-\d{8}-\d{6}(-\d+)?$", ""),
+                        OriginalName = marker != null && !string.IsNullOrEmpty(marker.Name)
+                            ? marker.Name
+                            : (cfg != null ? cfg.Name : null),
+                        DeletedAt = marker != null && marker.DeletedAtUtc != default(DateTime)
+                            ? marker.DeletedAtUtc.ToLocalTime()
+                            : Directory.GetCreationTime(dir)
                     });
                 }
                 catch { /* 跳过损坏的回收站条目 */ }
@@ -184,22 +220,40 @@ namespace Oxygen
             return list.OrderByDescending(e => e.DeletedAt).ToList();
         }
 
-        /// <summary>从回收站还原实例（回收站条目名或原名）；同名实例已存在时自动追加序号。</summary>
+        private TrashMarker ReadMarker(string trashItemDir)
+        {
+            try
+            {
+                var path = Path.Combine(trashItemDir, TrashMarkerFileName);
+                return File.Exists(path)
+                    ? JsonConvert.DeserializeObject<TrashMarker>(File.ReadAllText(path, Encoding.UTF8))
+                    : null;
+            }
+            catch { return null; }
+        }
+
+        /// <summary>从回收站还原实例（回收站条目名 / 原 id / 原名）；同名实例已存在时自动追加序号。</summary>
         public Instance RestoreFromTrash(string nameOrOriginalName, string newName = null)
         {
             var entry = ListTrash().FirstOrDefault(e =>
                 string.Equals(e.Name, nameOrOriginalName, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(e.OriginalId, nameOrOriginalName, StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(e.OriginalName, nameOrOriginalName, StringComparison.OrdinalIgnoreCase));
             if (entry == null) throw new ArgumentException("回收站中没有该实例: " + nameOrOriginalName, nameof(nameOrOriginalName));
 
             var cfg = InstanceConfig.Load(Path.Combine(entry.Path, Instance.ConfigFileName));
             var displayName = string.IsNullOrWhiteSpace(newName)
-                ? (cfg != null && !string.IsNullOrWhiteSpace(cfg.Name) ? cfg.Name : entry.Name)
+                ? (cfg != null && !string.IsNullOrWhiteSpace(cfg.Name) ? cfg.Name
+                    : (!string.IsNullOrWhiteSpace(entry.OriginalId) ? entry.OriginalId : entry.Name))
                 : newName.Trim();
-            var newId = UniqueId(Slug(displayName));
+            var newIdBase = string.IsNullOrWhiteSpace(newName)
+                ? (!string.IsNullOrWhiteSpace(entry.OriginalId) ? entry.OriginalId : displayName)
+                : displayName;
+            var newId = UniqueId(Slug(newIdBase));
             var newDir = Path.Combine(RootDir, newId);
 
             Util.EnsureDirectory(RootDir);
+            try { File.Delete(Path.Combine(entry.Path, TrashMarkerFileName)); } catch { }
             Directory.Move(entry.Path, newDir);
 
             var inst = Instance.FromDirectory(newDir);

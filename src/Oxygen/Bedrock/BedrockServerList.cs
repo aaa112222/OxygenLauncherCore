@@ -29,6 +29,7 @@ namespace Oxygen.Bedrock
             Address = address;
         }
 
+        [JsonIgnore]
         public string DisplayName
         {
             get { return string.IsNullOrWhiteSpace(Name) ? Address : Name; }

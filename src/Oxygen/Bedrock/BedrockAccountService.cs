@@ -319,16 +319,24 @@ namespace Oxygen.Bedrock
                     }
                 }
 
-                // 旧版单账号文件迁移
+                // 旧版单账号文件迁移：首次读取时落盘为新结构并清理旧文件
                 if (File.Exists(AccountPath))
                 {
                     var single = JsonConvert.DeserializeObject<AccountRecord>(File.ReadAllText(AccountPath, Encoding.UTF8));
                     if (single == null) return null;
-                    return new AccountFile
+                    var migrated = new AccountFile
                     {
                         Active = !string.IsNullOrEmpty(single.Xuid) ? single.Xuid : single.Gamertag,
                         Accounts = new List<AccountRecord> { single }
                     };
+                    try
+                    {
+                        WriteStore(migrated);
+                        try { File.SetAttributes(AccountPath, FileAttributes.Normal); } catch { }
+                        File.Delete(AccountPath);
+                    }
+                    catch { /* 落盘失败时仍返回内存结构，下次读取再迁移 */ }
+                    return migrated;
                 }
             }
             catch
