@@ -1,4 +1,4 @@
-﻿# Oxygen Launcher Core 2.3.0
+# Oxygen Launcher Core 2.3.1
 
 本次集中在**账号体系**、**用户资产保护**与**实例 / Mod 精细管理**，全部为追加能力，既有接口保持兼容，Java 版与基岩版链路继续独立。
 

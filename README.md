@@ -42,7 +42,7 @@ Minecraft Java 版 + 基岩版（MCBE）启动器核心库（.NET Framework 4.8�
 
 ---
 
-## 2.3.0 更新摘要
+## 2.3.1 更新摘要
 
 本次集中在**账号体系**、**用户资产保护**与**实例 / Mod 精细管理**，全部为追加能力，不破坏既有接口。
 
@@ -195,7 +195,7 @@ var session = await client.LaunchInstanceAsync(inst.Id, account);
 
 `LaunchInstanceAsync` 的启动前顺序（每一步都可独立开关）：完整性校验 → 自动修复 → Mod 预校验 → 缺失前置自动补全 → 模组更新提示（仅提示）。
 
-### 实例导出 / 导入（2.3.0）
+### 实例导出 / 导入（2.3.1）
 
 导出把整个实例目录打成 zip（跳过运行时 `logs/`），默认落在 `<mc>/Oxygen/exports/<id>-<时间>.zip`，同名文件绝不覆盖。导入先解压到 `.import-*` 临时目录并校验 `instance.json`，确认有效后才整体移入实例目录，因此损坏的包不会留下半成品：
 
@@ -213,7 +213,7 @@ Oxygen.Cli instance export 1.20.1-survival D:\backup\survival.zip
 Oxygen.Cli instance import D:\backup\survival.zip 我的整合包
 ```
 
-### 实例回收站与重命名（2.3.0）
+### 实例回收站与重命名（2.3.1）
 
 `Delete` 默认**不删数据**，而是把整个实例目录移动到 `<mc>/Oxygen/trash/<id>-<时间戳>`，并在目录内写一份 `trash.json` 记录原 id / 原名称 / 删除时间。只有显式传 `permanent = true`（CLI 的 `--permanent`）才会真正删除：
 
@@ -244,7 +244,7 @@ Oxygen.Cli instance trash empty
 Oxygen.Cli instance trash purge 30
 ```
 
-### 导出为标准 .mrpack（2.3.0）
+### 导出为标准 .mrpack（2.3.1）
 
 `ExportInstanceAsMrpackAsync` 把实例反向生成 Modrinth 整合包，可直接上传 / 分享，也能被任何支持 `.mrpack` 的启动器安装：
 
@@ -283,7 +283,7 @@ if (result.HasErrors) Console.WriteLine(result.ToText());
 
 `LaunchSettings.PreflightMode` 为 `Block` 时，存在错误会直接抛出异常中止启动；`Warn` 仅提示。
 
-## Mod 启用 / 禁用（2.3.0）
+## Mod 启用 / 禁用（2.3.1）
 
 启停完全基于文件名后缀 `.jar` ↔ `.jar.disabled`，不写任何状态文件，因此与游戏加载、Mod 预校验、内存建议天然一致：被禁用的 Mod 游戏不会加载，预校验也不会再报告它的缺失前置。
 
@@ -378,7 +378,7 @@ Console.WriteLine(diagnosis.ToText());
 - `EnsureCredentialsAsync` 依次尝试内存缓存 → refresh_token 静默刷新 → 未过期 access_token，全部失效时抛 `reauth_required`；
 - 启动前调用一次即可保证账号票据有效；版权校验由游戏本身完成，核心不伪造权限。
 
-### 基岩版多账号（2.3.0）
+### 基岩版多账号（2.3.1）
 
 账号存储从单账号升级为与 Java 版一致的 `{ active, accounts[] }` 结构，文件为 `<bedrock>/auth/accounts.json`；旧版单账号 `account.json` 首次读取时自动迁移为新结构并清理旧文件：
 
@@ -402,7 +402,7 @@ Oxygen.Cli bedrock accounts remove Alex
 Oxygen.Cli bedrock accounts clear
 ```
 
-### 服务器状态 ping（2.3.0）
+### 服务器状态 ping（2.3.1）
 
 基岩版使用 RakNet UDP 协议（Unconnected Ping / Pong），与 Java 版 TCP ping 完全不同，核心内置了独立实现：
 
@@ -422,7 +422,7 @@ foreach (var s in many) Console.WriteLine(s.ToText());
 Oxygen.Cli bedrock ping play.example.com 1.2.3.4:19132
 ```
 
-### 基岩版服务器列表（2.3.0）
+### 基岩版服务器列表（2.3.1）
 
 与 Java 版 `servers.dat` 管理对齐，基岩版用独立 JSON 持久化到 `<bedrock>/servers.json`，并与上面的 RakNet ping 直接对接：
 
@@ -643,7 +643,7 @@ Oxygen.Cli launch 1.20.1 --account  # 用已保存账号启动
 
 ---
 
-## 下载与断点续传（2.3.0）
+## 下载与断点续传（2.3.1）
 
 [Downloader.cs](file:///d:/新建文件夹/net48launchercore/src/Oxygen/Downloader.cs) 的所有下载（版本、libraries、assets、模组、整合包、Java、基岩安装包）共用同一套续传逻辑：
 
@@ -657,7 +657,7 @@ Oxygen.Cli launch 1.20.1 --account  # 用已保存账号启动
 
 ---
 
-## 完整性校验与修复（2.3.0）
+## 完整性校验与修复（2.3.1）
 
 安装时校验之外，运行中文件损坏也有手段：按版本清单逐文件比对 SHA1，缺失或哈希不符的一律重新下载。
 
@@ -688,7 +688,7 @@ Oxygen.Cli instance set 生存服 integrity-repair true
 
 ---
 
-## 备份与恢复（2.3.0）
+## 备份与恢复（2.3.1）
 
 ### 目录约定
 
@@ -757,7 +757,7 @@ Oxygen.Cli backup delete "<...>\saves.zip"
 
 ---
 
-## 服务器列表（2.3.0）
+## 服务器列表（2.3.1）
 
 直接读写游戏的 `servers.dat`（NBT 格式，与游戏内列表完全兼容），无需进游戏手动添加。
 
@@ -791,7 +791,7 @@ Oxygen.Cli server ping --version 1.20.1
 
 ---
 
-## 模组更新与前置补全（2.3.0）
+## 模组更新与前置补全（2.3.1）
 
 ### 只提示，不强制
 
@@ -815,7 +815,7 @@ client.SetModUpdatePrompt(enabled: false, skip: true);   // 不再询问
 
 预校验发现缺失前置时，按 ModId 查 Modrinth 中**适配当前加载器与游戏版本**的版本，自动下载到 `mods/`，装完重跑预校验。
 
-**循环检测（2.3.0）**：新下载的前置自身可能还缺前置，因此补全改为多轮循环——每轮结束后重新扫描 `mods` 目录，把新出现的缺失并入下一轮；已尝试过的 ModId 不会重复下载，最多 6 轮自动终止（前置互指、循环依赖不会死循环）。返回结果里包含每一轮的下载记录与最终残留缺失：
+**循环检测（2.3.1）**：新下载的前置自身可能还缺前置，因此补全改为多轮循环——每轮结束后重新扫描 `mods` 目录，把新出现的缺失并入下一轮；已尝试过的 ModId 不会重复下载，最多 6 轮自动终止（前置互指、循环依赖不会死循环）。返回结果里包含每一轮的下载记录与最终残留缺失：
 
 ```csharp
 inst.Config.AutoInstallDependencies = true;   // 实例级开关
@@ -901,7 +901,7 @@ Oxygen.Cli config set skipModUpdatePrompt true
 - `client.ExportLastCrashReport(versionId)` —— 导出可整体分享的诊断报告，返回文件路径
 - `client.Explain(ex, versionId)` —— 把启动前异常转成统一诊断结果
 
-### 启动日志落盘（2.3.0）
+### 启动日志落盘（2.3.1）
 
 每次启动都会在 `<gameDir>/Oxygen/logs/` 下写两份文件：
 
@@ -1057,7 +1057,7 @@ Oxygen.Cli bedrock login-device
 Oxygen.Cli bedrock deploy-loader 生存服 --loader levi
 Oxygen.Cli proxy
 
-# 2.3.0 新增
+# 2.3.1 新增
 Oxygen.Cli login --external Steve --password xxx --auth-base https://littleskin.cn/api/yggdrasil
 Oxygen.Cli accounts list
 Oxygen.Cli accounts switch Steve
@@ -1074,7 +1074,7 @@ Oxygen.Cli server ping --version 1.20.1
 Oxygen.Cli mod-update check 1.20.1 --loader fabric
 Oxygen.Cli mod-update install-deps 1.20.1 --loader fabric
 Oxygen.Cli config set skipModUpdatePrompt true
-# 2.3.0 追加
+# 2.3.1 追加
 Oxygen.Cli instance export 1.20.1-survival
 Oxygen.Cli instance import D:\backup\survival.zip 我的整合包
 Oxygen.Cli launch-log list 10
@@ -1083,7 +1083,7 @@ Oxygen.Cli launch-log prune 50
 Oxygen.Cli bedrock ping play.example.com 1.2.3.4:19132
 Oxygen.Cli authlib
 Oxygen.Cli config set authlibInjectorUrl https://example.com/latest.json
-# 2.3.0 追加（回收站 / Mod 启停 / 基岩多账号与服务器列表 / mrpack 导出）
+# 2.3.1 追加（回收站 / Mod 启停 / 基岩多账号与服务器列表 / mrpack 导出）
 Oxygen.Cli instance rename 1.20.1-survival 生存服
 Oxygen.Cli instance delete 1.20.1-survival
 Oxygen.Cli instance trash list

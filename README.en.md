@@ -42,7 +42,7 @@ The core **hardcodes no secrets**: the CurseForge API key is only read from the 
 
 ---
 
-## 2.3.0 release notes
+## 2.3.1 release notes
 
 This release focuses on the **account system**, **user asset protection** and **fine-grained instance / mod management**; everything is additive and breaks no existing interfaces.
 
@@ -195,7 +195,7 @@ Instance directory layout: `<instances>/<id>/` contains `instance.json`, `mods/`
 
 The pre-launch sequence of `LaunchInstanceAsync` (each step is independently switchable): integrity check → automatic repair → mod preflight → automatic missing-dependency fill → mod update notice (advisory only).
 
-### Instance export / import (2.3.0)
+### Instance export / import (2.3.1)
 
 Export packs the whole instance directory into a zip (skipping the runtime `logs/`), defaulting to `<mc>/Oxygen/exports/<id>-<time>.zip`, and never overwrites a same-named file. Import first unpacks into a temporary `.import-*` directory and validates `instance.json`, moving everything into the instances directory only after it is confirmed valid, so a corrupted package never leaves a half-built instance behind:
 
@@ -213,7 +213,7 @@ Oxygen.Cli instance export 1.20.1-survival D:\backup\survival.zip
 Oxygen.Cli instance import D:\backup\survival.zip MyModpack
 ```
 
-### Instance trash and rename (2.3.0)
+### Instance trash and rename (2.3.1)
 
 `Delete` **does not destroy data by default**: the whole instance directory is moved to `<mc>/Oxygen/trash/<id>-<timestamp>` and a `trash.json` marker records the original id / name / deletion time. Only an explicit `permanent = true` (CLI `--permanent`) really deletes:
 
@@ -244,7 +244,7 @@ Oxygen.Cli instance trash empty
 Oxygen.Cli instance trash purge 30
 ```
 
-### Export as a standard .mrpack (2.3.0)
+### Export as a standard .mrpack (2.3.1)
 
 `ExportInstanceAsMrpackAsync` turns an instance back into a Modrinth pack that can be uploaded, shared, and installed by any launcher supporting `.mrpack`:
 
@@ -283,7 +283,7 @@ if (result.HasErrors) Console.WriteLine(result.ToText());
 
 When `LaunchSettings.PreflightMode` is `Block`, errors abort the launch by throwing; `Warn` only reports them.
 
-## Mod enable / disable (2.3.0)
+## Mod enable / disable (2.3.1)
 
 Toggling is purely filename-based, `.jar` ↔ `.jar.disabled`, with no state file, so it stays consistent with game loading, mod preflight and memory advice: a disabled mod is never loaded, and preflight no longer reports its missing dependencies.
 
@@ -378,7 +378,7 @@ Directories such as `mods` / `config` / `resource_packs` are outside the transac
 - `EnsureCredentialsAsync` tries in-memory cache → silent refresh via refresh_token → unexpired access_token, throwing `reauth_required` when all fail;
 - call it once before launch to guarantee a valid account ticket; entitlement checks are done by the game itself — the core never fakes permissions.
 
-### Bedrock multi-account (2.3.0)
+### Bedrock multi-account (2.3.1)
 
 Account storage was upgraded from a single account to the same `{ active, accounts[] }` layout as Java Edition, stored at `<bedrock>/auth/accounts.json`; a legacy single-account `account.json` is migrated to the new layout on first read and then removed:
 
@@ -402,7 +402,7 @@ Oxygen.Cli bedrock accounts remove Alex
 Oxygen.Cli bedrock accounts clear
 ```
 
-### Server status ping (2.3.0)
+### Server status ping (2.3.1)
 
 Bedrock uses the RakNet UDP protocol (Unconnected Ping / Pong), completely different from the Java TCP ping, and the core ships an independent implementation:
 
@@ -422,7 +422,7 @@ foreach (var s in many) Console.WriteLine(s.ToText());
 Oxygen.Cli bedrock ping play.example.com 1.2.3.4:19132
 ```
 
-### Bedrock server list (2.3.0)
+### Bedrock server list (2.3.1)
 
 Mirroring Java Edition's `servers.dat` management, Bedrock persists its own JSON list at `<bedrock>/servers.json`, wired straight into the RakNet ping above:
 
@@ -643,7 +643,7 @@ Oxygen.Cli launch 1.20.1 --account  # launch with the saved account
 
 ---
 
-## Downloads and resumable transfer (2.3.0)
+## Downloads and resumable transfer (2.3.1)
 
 All downloads in [Downloader.cs](file:///d:/新建文件夹/net48launchercore/src/Oxygen/Downloader.cs) (versions, libraries, assets, mods, modpacks, Java, Bedrock packages) share the same resume logic:
 
@@ -657,7 +657,7 @@ So large files (resource packs, modpacks, Java runtimes) can continue after netw
 
 ---
 
-## Integrity check and repair (2.3.0)
+## Integrity check and repair (2.3.1)
 
 Beyond install-time verification, there is a remedy for corruption during use: compare SHA1 file by file against the version manifest and re-download anything missing or mismatched.
 
@@ -688,7 +688,7 @@ Oxygen.Cli instance set Survival integrity-repair true
 
 ---
 
-## Backup and restore (2.3.0)
+## Backup and restore (2.3.1)
 
 ### Directory layout
 
@@ -757,7 +757,7 @@ Oxygen.Cli backup delete "<...>\saves.zip"
 
 ---
 
-## Server list (2.3.0)
+## Server list (2.3.1)
 
 Reads and writes the game's `servers.dat` directly (NBT format, fully compatible with the in-game list), with no need to add servers by hand in-game.
 
@@ -791,7 +791,7 @@ Oxygen.Cli server ping --version 1.20.1
 
 ---
 
-## Mod updates and dependency filling (2.3.0)
+## Mod updates and dependency filling (2.3.1)
 
 ### Advisory only, never forced
 
@@ -815,7 +815,7 @@ Config keys: `modUpdatePrompt` (`true` / `false` / empty = default prompt), `ski
 
 When preflight finds missing dependencies, the core looks up versions on Modrinth **matching the current loader and game version** by ModId, downloads them into `mods/`, and re-runs preflight afterwards.
 
-**Cycle detection (2.3.0)**: a newly downloaded dependency may itself miss dependencies, so filling became a multi-round loop — after every round the `mods` directory is re-scanned and newly appearing gaps are merged into the next round; already-attempted ModIds are not downloaded again, and it stops after at most 6 rounds (mutually-referencing and circular dependencies never loop forever). The result includes the download records of every round and the final remaining gaps:
+**Cycle detection (2.3.1)**: a newly downloaded dependency may itself miss dependencies, so filling became a multi-round loop — after every round the `mods` directory is re-scanned and newly appearing gaps are merged into the next round; already-attempted ModIds are not downloaded again, and it stops after at most 6 rounds (mutually-referencing and circular dependencies never loop forever). The result includes the download records of every round and the final remaining gaps:
 
 ```csharp
 inst.Config.AutoInstallDependencies = true;   // instance-level switch
@@ -901,7 +901,7 @@ Supporting APIs:
 - `client.ExportLastCrashReport(versionId)` — export a fully shareable diagnostic report, returning the file path
 - `client.Explain(ex, versionId)` — convert a pre-launch exception into a uniform diagnosis result
 
-### Launch logs on disk (2.3.0)
+### Launch logs on disk (2.3.1)
 
 Every launch writes two files under `<gameDir>/Oxygen/logs/`:
 
@@ -1057,7 +1057,7 @@ Oxygen.Cli bedrock login-device
 Oxygen.Cli bedrock deploy-loader Survival --loader levi
 Oxygen.Cli proxy
 
-# Added in 2.3.0
+# Added in 2.3.1
 Oxygen.Cli login --external Steve --password xxx --auth-base https://littleskin.cn/api/yggdrasil
 Oxygen.Cli accounts list
 Oxygen.Cli accounts switch Steve
@@ -1074,7 +1074,7 @@ Oxygen.Cli server ping --version 1.20.1
 Oxygen.Cli mod-update check 1.20.1 --loader fabric
 Oxygen.Cli mod-update install-deps 1.20.1 --loader fabric
 Oxygen.Cli config set skipModUpdatePrompt true
-# Added in 2.3.0 (follow-up)
+# Added in 2.3.1 (follow-up)
 Oxygen.Cli instance export 1.20.1-survival
 Oxygen.Cli instance import D:\backup\survival.zip MyModpack
 Oxygen.Cli launch-log list 10
@@ -1083,7 +1083,7 @@ Oxygen.Cli launch-log prune 50
 Oxygen.Cli bedrock ping play.example.com 1.2.3.4:19132
 Oxygen.Cli authlib
 Oxygen.Cli config set authlibInjectorUrl https://example.com/latest.json
-# Added in 2.3.0 (trash / mod toggle / bedrock accounts & servers / mrpack export)
+# Added in 2.3.1 (trash / mod toggle / bedrock accounts & servers / mrpack export)
 Oxygen.Cli instance rename 1.20.1-survival Survival
 Oxygen.Cli instance delete 1.20.1-survival
 Oxygen.Cli instance trash list
