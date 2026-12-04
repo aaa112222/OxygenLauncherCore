@@ -1,72 +1,59 @@
-﻿# Oxygen Launcher Core 2.1.0
+﻿# Oxygen Launcher Core 2.2.0
 
-基岩版（MCBE）从「能启动」升级为**两条独立路径的完整启动器核心**：商店 UWP 原版走系统激活，GDK / 解包便携版直接运行游戏主程序并可注入加载器。Java 版能力全部保留，基岩版链路与 Java 版完全独立，互不影响。
+本次集中在**账号体系**、**用户资产保护**与**启动可靠性**，全部为追加能力，既有接口保持兼容，Java 版与基岩版链路继续独立。
 
 ## 亮点
 
-### 1. 两条启动分支，自动选择
+### 1. 外置登录完整可用（含 authlib-injector 自动注入）
 
-- **商店 UWP 原版**：不直接跑 exe，走 Windows App Activation（`explorer.exe shell:AppsFolder\<AppUserModelId>`），环境与权限由商店运行时管控；Mod 注入难度高，加载器部署会明确拒绝。
-- **GDK / 解包便携隔离版**：直接运行游戏主程序；部署加载器后优先启动 `bedrock_server_mod.exe`。
-- 分支由 `BedrockVersion.Kind` 决定，调用方不需要自己判断 UWP / GDK。
+- 标准 Yggdrasil 协议：`authenticate` / `refresh` / `validate`，适配 LittleSkin、Blessing Skin 等第三方皮肤站，返回统一 `MinecraftAccount`（`IsExternal = true`）。
+- 外置账号启动时核心自动下载 `authlib-injector.jar` 并缓存到 `<mc>/Oxygen/authlib-injector/`，在启动计划里追加 `-javaagent:<jar>=<认证基址>`，同时预取认证服务器元数据减少启动期网络请求。
+- 用户不需要手动下载注入器、也不需要自己拼 JVM 参数；`config set externalAuthBase <url>` 之后直接登录即可进服。
+- `authlibInjectorUrl` 可覆盖元数据地址，留空使用官方 `latest.json`。
 
-### 2. 识别阶段：Appx 包查询与形态分类
+### 2. 多账号管理
 
-- `Get-AppxPackage` 优先（可拿到 PackageFamilyName / SignatureKind / IsDevelopment），失败退回 `WindowsApps` 目录扫描。
-- 按 `AppxManifest.xml` 的 `TargetDeviceFamily` 判定：`Windows.Universal` = 旧 UWP，`Windows.Desktop` / `Windows.Xbox` = 新 GDK；读不到时按包名启发式判断。
-- 只读不修改系统，输出 `CanActivate` 等结构化信息，前端可直接渲染。
+- `AccountStore` 从单账号升级为账号列表（`{ active, accounts[] }`），旧版 `accounts.json` 首次读取自动迁移。
+- 提供 `GetAccounts / SwitchAccount / RemoveAccount / RestoreAccount`；删除当前账号会自动切到下一个。
+- `refresh_token` 逐个用 DPAPI（CurrentUser）加密落盘，文件标记为隐藏。
 
-### 3. 核心自持版本清单，四级降级
+### 3. 用户资产保护
 
-清单与加载器地址**全部由核心内置**，用户除 `client_id` / 第三方 API Key / 用户 token 外无需填写任何地址：
+- **完整性校验与修复**：`integrity check|repair` 按版本清单逐文件比对 SHA1，缺失或损坏自动重下，覆盖 `libraries` / `assets` / 客户端 jar；可在实例设置里独立开关。
+- **存档与游戏目录备份**：`<gameDir>/Oxygen/backup/world/<版本>/saves.zip` 与 `.../game/<版本>/game.zip`，可选把版本设置（版本 JSON / `instance.json` / 全局配置）一并打包。
+- **增量备份 + 链式恢复**：每份备份记录文件 SHA1 与 `base` 指向上一份，未变化文件不重复压缩，恢复时按链自动展开。
+- **恢复绝不覆盖**：世界 → `WorldA.backup1`，游戏目录 → `<目录名>.backup1`，备份文件自身 → `saves.backup1.zip`，序号递增。
+- **实例导出 / 导入**：实例整体打包为 zip（`instance.json` / `mods` / `config` / `saves` / `resourcepacks`，跳过 `logs` 与 `instance.lock`）；导入先解到临时目录校验，再整体移入，绝不覆盖已有实例。
 
-| 层级 | 来源 | 说明 |
-|---|---|---|
-| 1 | 远程清单 | 本仓库 `bedrock-manifest.json`，随版本发布更新 |
-| 2 | 本地缓存 | `<bedrock>/manifest.json` |
-| 3 | 内置清单 | 编译进程序集，离线兜底 |
-| 4 | 本机合成 | 自动合并已安装 / 已导入版本 |
+### 4. 启动可靠性
 
-全程不抛异常；`bedrockManifestUrl` / `bedrockLipUrl` / `bedrockBLoaderUrl` 仅作为覆盖项，留空即使用核心默认值。
+- **启动日志落盘**：运行时实时写 `game-*.log`，并额外落盘结构化 `launch-*.json`（版本、账号、Java、内存、完整命令行，退出后补全退出码与诊断结论），可列举 / 回放 / 清理，自动只保留最近 50 条。
+- **下载断点续传**：失败不再删除 `.part`，下次（含程序重启后）按已有长度发 `Range` 续传；分块并发模式把已完成块记录在 `.partstate`，跨会话跳过已完成块；仅校验失败才清空重来。
+- **缺失前置循环检测**：前置补全改为多轮循环，每轮下载后重新扫描 `mods`，把新出现的缺失并入下一轮；已尝试过的 ModId 不再重试，最多 6 轮自动终止，前置互指不会死循环。
+- **模组更新只提示**：启动前输出更新报告，不自动替换文件；`modUpdatePrompt` / `skipModUpdatePrompt` 控制是否询问与「不再询问」。
 
-### 4. 隔离便携实例
+### 5. 服务器管理
 
-- `msixbundle` / `.msix` / `.appx` / `.zip` 可直接解包到 `<bedrock>/instances/<名称>`，bundle 自动挑当前架构子包。
-- 同一版本号可以创建多个实例，各自拥有独立 `mods` / `config` / `logs`，与商店版互不干扰。
-- 版本号优先从 `AppxManifest.xml` 读取，无需手动指定。
+- `servers.dat` 读写（NBT，与游戏内列表完全兼容）：添加 / 删除 / 重命名 / 图标，批量并发 ping 查看多服务器状态。
+- **基岩版 RakNet ping**：UDP Unconnected Ping / Pong，返回在线人数、延迟、版本、MOTD；支持 `主机`、`主机:端口`、`[IPv6]:端口`，批量查询并发且顺序与输入一致，离线服务器返回 `Online = false` 而不抛异常。
 
-### 5. 账号与 Xbox 票据
+## CLI 新增
 
-- 设备码登录：Entra → Xbox Live → XSTS → Minecraft 多人游戏证书链，`client_id` 只从配置读取，核心无内置凭据。
-- refresh_token 与 XSTS 票据使用 Windows DPAPI（CurrentUser）加密落盘到 `<bedrock>/auth`。
-- `EnsureCredentialsAsync` 依次尝试内存缓存 → refresh_token 静默刷新 → 未过期 access_token，全部失效才抛 `reauth_required`；`launch` 前自动调用，保证启动时票据有效。
-- 换票 XUID 与已保存账号不一致时拒绝，避免串号。版权校验由游戏本身完成，核心不伪造权限。
-
-### 6. 加载器注入（事务式）
-
-- 支持 LeviLamina（lip 自动安装）与 BLoader；工具地址与 lip 包标识全部核心内置，BLoader 无 zip 来源时自动改用 lip 安装。
-- 流程：校验目录（存在 `Minecraft.Windows.exe` 且可写）→ 备份游戏根目录文件到 `<bedrock>/backup/<版本-时间>` → 安装 → 成功提交（同版本保留 3 份备份）/ 失败恢复备份并删除新增文件。
-- `mods` / `config` / `resource_packs` 不参与事务，**用户数据在任何情况下都不会被破坏**。
-
-### 7. CLI
-
-```
-bedrock detect-packages     列出 Microsoft.Minecraft* Appx 包及包形态
-bedrock manifest-refresh    刷新清单（远程 → 本地缓存 → 内置清单）
-bedrock import-instance     解包安装包到独立实例目录
-bedrock deploy-loader       部署 LeviLamina / BLoader（--loader levi|bloader）
-bedrock login-device        设备码登录
-bedrock account / logout    检查票据 / 清除账号
-bedrock launch              启动（自动刷新票据）并解析崩溃日志
+```powershell
+Oxygen.Cli login --external Steve --password xxx --auth-base https://littleskin.cn/api/yggdrasil
+Oxygen.Cli accounts list|switch|remove
+Oxygen.Cli authlib [--force]
+Oxygen.Cli config set authlibInjectorUrl https://example.com/latest.json
+Oxygen.Cli integrity check|repair 1.20.1
+Oxygen.Cli backup world|game|list|restore|delete
+Oxygen.Cli server list|add|remove|rename|ping
+Oxygen.Cli mod-update check|install-deps
+Oxygen.Cli instance export|import
+Oxygen.Cli launch-log list|show|prune
+Oxygen.Cli bedrock ping play.example.com 1.2.3.4:19132
 ```
 
-## 其他
+## 说明
 
-- 版本号统一提升到 2.1.0（`Oxygen` / `Oxygen.Cli` / 发布工作流）。
-- README 新增 2.1.0 更新摘要、基岩版完整链路说明、内置清单来源表。
-- 编译 0 警告 0 错误；`bedrock list` / `manifest-refresh` 已在零配置下验证（远程清单可拉取，断网自动回落内置清单）。
-
-## 兼容性
-
-- 目标框架不变：.NET Framework 4.8；Java 版 API 无破坏性变更。
-- 新增配置项均有默认值，旧 `config.json` 可直接使用。
+- 核心仍不硬编码任何密钥：CurseForge API Key 只从配置或环境变量读取，微软登录只用公开 `client_id`，用户令牌运行时产生。
+- 除 `client_id` / 第三方 API Key / 用户 token 外，清单与加载器地址全部由核心内置，用户无需填写。

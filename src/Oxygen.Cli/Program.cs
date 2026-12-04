@@ -6,6 +6,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Oxygen;
+using Oxygen.Authentication;
 using Oxygen.Bedrock;
 using Oxygen.Loaders;
 using Oxygen.Mods;
@@ -142,6 +143,26 @@ namespace Oxygen.Cli
                     WhoAmICommand(client, parsed);
                     break;
 
+                case "accounts":
+                    AccountsCommand(client, parsed);
+                    break;
+
+                case "integrity":
+                    await IntegrityCommandAsync(client, parsed, progress, ct);
+                    break;
+
+                case "backup":
+                    BackupCommand(client, parsed, progress);
+                    break;
+
+                case "server":
+                    await ServerCommandAsync(client, parsed, progress, ct);
+                    break;
+
+                case "mod-update":
+                    await ModUpdateCommandAsync(client, parsed, progress, ct);
+                    break;
+
                 case "download":
                     await DownloadAsync(client, parsed, progress, ct);
                     break;
@@ -160,6 +181,14 @@ namespace Oxygen.Cli
 
                 case "bedrock":
                     await BedrockCommandAsync(client, parsed, progress, ct);
+                    break;
+
+                case "authlib":
+                    await AuthlibCommandAsync(client, parsed, progress, ct);
+                    break;
+
+                case "launch-log":
+                    LaunchLogCommand(client, parsed);
                     break;
 
                 case "proxy":
@@ -303,6 +332,11 @@ namespace Oxygen.Cli
                 case "bedrocklipurl": return cfg.BedrockLipUrl;
                 case "bedrockbloaderurl": return cfg.BedrockBLoaderUrl;
                 case "bedrockdirectory": return cfg.BedrockDirectory;
+                case "externalauthbase": return cfg.ExternalAuthBase;
+                case "authlibinjectorurl": return cfg.AuthlibInjectorUrl;
+                case "modupdateprompt": return cfg.ModUpdatePrompt?.ToString();
+                case "skipmodupdateprompt": return cfg.SkipModUpdatePrompt.ToString();
+                case "autoinstallmoddependencies": return cfg.AutoInstallModDependencies?.ToString();
                 case "custommirror": return cfg.CustomMirror == null || cfg.CustomMirror.Count == 0
                         ? null : Newtonsoft.Json.JsonConvert.SerializeObject(cfg.CustomMirror);
                 default: return null;
@@ -398,6 +432,21 @@ namespace Oxygen.Cli
                     return true;
                 case "bedrockdirectory":
                     cfg.BedrockDirectory = string.IsNullOrEmpty(v) ? null : v;
+                    return true;
+                case "externalauthbase":
+                    cfg.ExternalAuthBase = string.IsNullOrEmpty(v) ? null : v.Trim();
+                    return true;
+                case "authlibinjectorurl":
+                    cfg.AuthlibInjectorUrl = string.IsNullOrEmpty(v) ? null : v.Trim();
+                    return true;
+                case "modupdateprompt":
+                    cfg.ModUpdatePrompt = string.IsNullOrEmpty(v) ? (bool?)null : bool.Parse(v);
+                    return true;
+                case "skipmodupdateprompt":
+                    cfg.SkipModUpdatePrompt = bool.Parse(v);
+                    return true;
+                case "autoinstallmoddependencies":
+                    cfg.AutoInstallModDependencies = string.IsNullOrEmpty(v) ? (bool?)null : bool.Parse(v);
                     return true;
                 case "custommirror":
                     {
@@ -503,6 +552,23 @@ namespace Oxygen.Cli
                 var offline = client.LoginOffline(offlineName);
                 Console.WriteLine("离线登录完成");
                 Console.WriteLine(offline.ToText());
+                Console.WriteLine("账号文件: " + client.Accounts.Path);
+                return;
+            }
+
+            var externalName = a.Get("--external");
+            if (!string.IsNullOrEmpty(externalName))
+            {
+                var password = a.Get("--password") ?? Environment.GetEnvironmentVariable("OXYGEN_EXTERNAL_PASSWORD") ?? "";
+                var baseUrl = a.Get("--auth-base") ?? client.Config?.ExternalAuthBase;
+                if (string.IsNullOrWhiteSpace(baseUrl))
+                {
+                    Console.Error.WriteLine("缺少外置登录地址：请用 --auth-base 指定，或先执行 config set externalAuthBase <url>");
+                    return;
+                }
+                var external = await client.LoginExternalAsync(externalName, password, baseUrl, ct);
+                Console.WriteLine("外置登录成功");
+                Console.WriteLine(external.ToText());
                 Console.WriteLine("账号文件: " + client.Accounts.Path);
                 return;
             }
@@ -836,6 +902,10 @@ namespace Oxygen.Cli
                             case "maxmemory": inst.Config.MaxMemoryMb = int.Parse(value); break;
                             case "minmemory": inst.Config.MinMemoryMb = int.Parse(value); break;
                             case "preflight": inst.Config.Preflight = value; break;
+                            case "integrity": inst.Config.IntegrityCheck = bool.Parse(value); break;
+                            case "integrity-repair": inst.Config.IntegrityRepair = bool.Parse(value); break;
+                            case "mod-update-check": inst.Config.ModUpdateCheck = bool.Parse(value); break;
+                            case "auto-deps": inst.Config.AutoInstallDependencies = bool.Parse(value); break;
                             case "loader": inst.Config.Loader = value; break;
                             case "loader-version": inst.Config.LoaderVersion = value; break;
                             case "env":
@@ -855,6 +925,22 @@ namespace Oxygen.Cli
                         }
                         inst.Save();
                         Console.WriteLine("已更新实例 " + id);
+                        break;
+                    }
+
+                case "export":
+                    {
+                        var id = a.Required(1, "instance export <id> [输出zip路径]");
+                        var result = client.ExportInstance(id, a.Positional(2), p);
+                        Console.WriteLine(result.ToText());
+                        break;
+                    }
+
+                case "import":
+                    {
+                        var path = a.Required(1, "instance import <zip路径> [新名称]");
+                        var inst = client.ImportInstance(path, a.Positional(2), p);
+                        Console.WriteLine("已导入实例: " + inst.Id + "（" + inst.Name + "，目录 " + inst.Directory + "）");
                         break;
                     }
 
@@ -1018,6 +1104,19 @@ namespace Oxygen.Cli
                         break;
                     }
 
+                case "ping":
+                    {
+                        var addresses = a.Positionals.Skip(1).ToList();
+                        if (addresses.Count == 0)
+                        {
+                            Console.Error.WriteLine("用法: bedrock ping <地址[:端口]> [更多地址...]");
+                            break;
+                        }
+                        var statuses = await client.PingBedrockServersAsync(addresses, 3000, ct).ConfigureAwait(false);
+                        foreach (var s in statuses) Console.WriteLine("  " + s.ToText());
+                        break;
+                    }
+
                 case "installed":
                     {
                         var list = client.Bedrock.ListInstalled();
@@ -1158,6 +1257,309 @@ namespace Oxygen.Cli
             }
         }
 
+        private static void AccountsCommand(OxygenClient client, ArgSet a)
+        {
+            var sub = (a.Positional(0) ?? "list").ToLowerInvariant();
+            switch (sub)
+            {
+                case "list":
+                    {
+                        var accounts = client.GetAccounts();
+                        if (accounts.Count == 0)
+                        {
+                            Console.WriteLine("没有已保存的账号。");
+                            return;
+                        }
+                        var active = client.Accounts.ActiveKey;
+                        Console.WriteLine("已保存 " + accounts.Count + " 个账号:");
+                        foreach (var acc in accounts)
+                        {
+                            var kind = acc.IsOffline ? "离线" : (acc.IsExternal ? "外置" : "微软");
+                            var mark = string.Equals(acc.Name, active, StringComparison.OrdinalIgnoreCase) ? "* " : "  ";
+                            Console.WriteLine(mark + acc.Name + "  [" + kind + "]  " + acc.Uuid);
+                        }
+                        break;
+                    }
+
+                case "switch":
+                    {
+                        var key = a.Required(1, "accounts switch <名字|UUID>");
+                        var account = client.SwitchAccount(key);
+                        Console.WriteLine(account == null ? "未找到账号: " + key : "已切换到 " + account.Name);
+                        break;
+                    }
+
+                case "remove":
+                    {
+                        var key = a.Required(1, "accounts remove <名字|UUID>");
+                        Console.WriteLine(client.RemoveAccount(key) ? "已删除账号: " + key : "未找到账号: " + key);
+                        break;
+                    }
+
+                default:
+                    Console.Error.WriteLine("未知子命令: " + sub + "（可用: list / switch / remove）");
+                    break;
+            }
+        }
+
+        private static async Task IntegrityCommandAsync(OxygenClient client, ArgSet a, IProgress<string> p, CancellationToken ct)
+        {
+            var sub = (a.Positional(0) ?? "check").ToLowerInvariant();
+            var versionId = a.Positional(1) ?? a.Get("--version");
+            if (string.IsNullOrEmpty(versionId))
+            {
+                Console.Error.WriteLine("用法: integrity check|repair <versionId>");
+                return;
+            }
+
+            var report = sub == "repair"
+                ? await client.RepairIntegrityAsync(versionId, p, ct)
+                : await client.CheckIntegrityAsync(versionId, p, ct);
+            Console.WriteLine(report.ToText());
+            if (!report.Ok && sub != "repair")
+                Console.WriteLine("提示: 执行 integrity repair " + versionId + " 可自动重新下载损坏或缺失的文件。");
+        }
+
+        private static void BackupCommand(OxygenClient client, ArgSet a, IProgress<string> p)
+        {
+            var sub = (a.Positional(0) ?? "list").ToLowerInvariant();
+            var versionId = a.Get("--version");
+            if (string.IsNullOrEmpty(versionId) && (sub == "world" || sub == "game")) versionId = a.Positional(1);
+            var gameDir = a.Get("--game-dir") ??
+                (string.IsNullOrEmpty(versionId) ? client.Options.MinecraftDirectory : client.Options.GameDir(versionId));
+
+            switch (sub)
+            {
+                case "world":
+                    {
+                        if (string.IsNullOrEmpty(versionId)) { Console.Error.WriteLine("用法: backup world <versionId> [--world 世界名]"); return; }
+                        var worlds = a.Get("--world")?.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+                        var result = client.BackupWorlds(gameDir, versionId, worlds, p);
+                        Console.WriteLine(result.ToText());
+                        break;
+                    }
+
+                case "game":
+                    {
+                        if (string.IsNullOrEmpty(versionId)) { Console.Error.WriteLine("用法: backup game <versionId> [--settings]"); return; }
+                        var result = client.BackupGame(gameDir, versionId, a.Has("--settings"), p);
+                        Console.WriteLine(result.ToText());
+                        break;
+                    }
+
+                case "list":
+                    {
+                        var list = client.ListBackups(gameDir);
+                        if (list.Count == 0)
+                        {
+                            Console.WriteLine("没有备份（目录: " + client.Backups.RootFor(gameDir) + "）");
+                            return;
+                        }
+                        Console.WriteLine("共 " + list.Count + " 个备份:");
+                        foreach (var entry in list) Console.WriteLine("  " + entry.ToText());
+                        break;
+                    }
+
+                case "restore":
+                    {
+                        var zip = a.Required(1, "backup restore <备份文件.zip> [--version 版本] [--game-dir 目录]");
+                        var isGame = Path.GetFileName(zip).StartsWith("game", StringComparison.OrdinalIgnoreCase);
+                        var result = isGame
+                            ? client.RestoreGameBackup(zip, gameDir, p)
+                            : client.RestoreWorldBackup(zip, gameDir, p);
+                        Console.WriteLine(result.ToText());
+                        break;
+                    }
+
+                case "delete":
+                    {
+                        var zip = a.Required(1, "backup delete <备份文件.zip>");
+                        string reason;
+                        Console.WriteLine(client.DeleteBackup(zip, out reason)
+                            ? "已删除备份: " + zip
+                            : "未能删除: " + (reason ?? "未知原因"));
+                        break;
+                    }
+
+                default:
+                    Console.Error.WriteLine("未知子命令: " + sub + "（可用: world / game / list / restore / delete）");
+                    break;
+            }
+        }
+
+        private static async Task AuthlibCommandAsync(OxygenClient client, ArgSet a, IProgress<string> p, CancellationToken ct)
+        {
+            var info = await client.EnsureAuthlibInjectorAsync(a.Has("--force"), p, ct).ConfigureAwait(false);
+            Console.WriteLine(info.ToText());
+            var apiRoot = a.Get("--auth-base") ?? client.Options.ExternalAuthBase;
+            if (!string.IsNullOrEmpty(apiRoot))
+                Console.WriteLine("注入参数: " + AuthlibInjector.BuildJvmArgument(info.JarPath, apiRoot));
+            else
+                Console.WriteLine("提示: 尚未配置 externalAuthBase，外置登录启动前请先 config set externalAuthBase <url>");
+        }
+
+        private static void LaunchLogCommand(OxygenClient client, ArgSet a)
+        {
+            var sub = (a.Positional(0) ?? "list").ToLowerInvariant();
+            var versionId = a.Get("--version");
+            var gameDir = a.Get("--game-dir") ??
+                (string.IsNullOrEmpty(versionId) ? client.Options.MinecraftDirectory : client.Options.GameDir(versionId));
+
+            switch (sub)
+            {
+                case "list":
+                    {
+                        var max = 20;
+                        if (a.Positional(1) != null) int.TryParse(a.Positional(1), out max);
+                        var list = client.ListLaunchLogs(gameDir, max);
+                        if (list.Count == 0) { Console.WriteLine("暂无启动记录（" + Path.Combine(gameDir, "Oxygen", "logs") + "）"); break; }
+                        foreach (var r in list)
+                        {
+                            Console.WriteLine("  " + r.StartedAt.ToString("yyyy-MM-dd HH:mm:ss") + "  " + (r.VersionId ?? "-") +
+                                              "  退出码 " + (r.ExitCode.HasValue ? r.ExitCode.Value.ToString() : "-") +
+                                              (r.StartFailed ? "（启动失败）" : r.Crashed ? "（崩溃）" : "") +
+                                              (string.IsNullOrEmpty(r.DiagnosisTitle) ? "" : "  " + r.DiagnosisTitle));
+                        }
+                        break;
+                    }
+
+                case "show":
+                    {
+                        var path = a.Required(1, "launch-log show <json路径>");
+                        var record = client.ReadLaunchLog(path);
+                        if (record == null) { Console.Error.WriteLine("无法读取启动记录: " + path); break; }
+                        Console.WriteLine(record.ToText());
+                        break;
+                    }
+
+                case "prune":
+                    {
+                        var keep = 50;
+                        if (a.Positional(1) != null) int.TryParse(a.Positional(1), out keep);
+                        Console.WriteLine("已清理 " + client.PruneLaunchLogs(gameDir, keep) + " 条启动记录");
+                        break;
+                    }
+
+                default:
+                    Console.Error.WriteLine("未知子命令: launch-log " + sub);
+                    break;
+            }
+        }
+
+        private static async Task ServerCommandAsync(OxygenClient client, ArgSet a, IProgress<string> p, CancellationToken ct)
+        {
+            var sub = (a.Positional(0) ?? "list").ToLowerInvariant();
+            var versionId = a.Get("--version");
+            var gameDir = a.Get("--game-dir") ??
+                (string.IsNullOrEmpty(versionId) ? client.Options.MinecraftDirectory : client.Options.GameDir(versionId));
+
+            switch (sub)
+            {
+                case "list":
+                    {
+                        var list = client.LoadServers(gameDir);
+                        Console.WriteLine("servers.dat: " + list.Path);
+                        Console.WriteLine(list.ToText());
+                        break;
+                    }
+
+                case "add":
+                    {
+                        var name = a.Required(1, "server add <名称> <地址[:端口]> [--version 版本]");
+                        var ip = a.Required(2, "server add <名称> <地址[:端口]>");
+                        var list = client.LoadServers(gameDir);
+                        list.Add(name, ip, a.Has("--accept-textures"));
+                        list.Save();
+                        Console.WriteLine("已添加服务器 " + name + " (" + ip + ")");
+                        break;
+                    }
+
+                case "remove":
+                    {
+                        var key = a.Required(1, "server remove <名称|地址> [--version 版本]");
+                        var list = client.LoadServers(gameDir);
+                        Console.WriteLine(list.Remove(key) ? "已删除服务器: " + key : "未找到服务器: " + key);
+                        break;
+                    }
+
+                case "rename":
+                    {
+                        var key = a.Required(1, "server rename <名称|地址> <新名称>");
+                        var newName = a.Required(2, "server rename <名称|地址> <新名称>");
+                        var list = client.LoadServers(gameDir);
+                        Console.WriteLine(list.Rename(key, newName) ? "已重命名为 " + newName : "未找到服务器: " + key);
+                        break;
+                    }
+
+                case "ping":
+                    {
+                        var list = client.LoadServers(gameDir);
+                        if (list.Entries.Count == 0)
+                        {
+                            Console.WriteLine("服务器列表为空。");
+                            return;
+                        }
+                        var statuses = await client.PingServersAsync(list.Entries.Select(e => e.Ip),
+                            a.Int("--protocol", 47), ct);
+                        foreach (var status in statuses) Console.WriteLine(status.ToText());
+                        break;
+                    }
+
+                default:
+                    Console.Error.WriteLine("未知子命令: " + sub + "（可用: list / add / remove / rename / ping）");
+                    break;
+            }
+        }
+
+        private static async Task ModUpdateCommandAsync(OxygenClient client, ArgSet a, IProgress<string> p, CancellationToken ct)
+        {
+            var sub = (a.Positional(0) ?? "check").ToLowerInvariant();
+            var instanceId = a.Get("--instance");
+            var versionId = a.Get("--version") ?? a.Positional(1);
+
+            string gameDir, loader, gameVersion;
+            if (!string.IsNullOrEmpty(instanceId))
+            {
+                var instance = client.Instances.Get(instanceId);
+                if (instance == null) { Console.Error.WriteLine("实例不存在: " + instanceId); return; }
+                gameDir = instance.EffectiveModsDir(client.Options);
+                loader = instance.Config.Loader;
+                gameVersion = instance.Config.VersionId;
+            }
+            else
+            {
+                if (string.IsNullOrEmpty(versionId))
+                {
+                    Console.Error.WriteLine("用法: mod-update check|install-deps <versionId> [--loader fabric]  或  --instance <id>");
+                    return;
+                }
+                gameDir = Path.Combine(client.Options.GameDir(versionId), "mods");
+                loader = a.Get("--loader") ?? "fabric";
+                gameVersion = versionId;
+            }
+
+            switch (sub)
+            {
+                case "check":
+                    {
+                        var report = await client.CheckModUpdatesAsync(gameDir, loader, gameVersion, p, ct);
+                        Console.WriteLine(report.ToText());
+                        break;
+                    }
+
+                case "install-deps":
+                    {
+                        var result = await client.InstallMissingModDependenciesAsync(gameDir, loader, gameVersion, p, ct);
+                        Console.WriteLine(result.ToText());
+                        break;
+                    }
+
+                default:
+                    Console.Error.WriteLine("未知子命令: " + sub + "（可用: check / install-deps）");
+                    break;
+            }
+        }
+
         private static void PrintUsage()
         {
             Console.WriteLine("Oxygen 启动器 CLI  (.NET Framework 4.8)");
@@ -1179,6 +1581,7 @@ namespace Oxygen.Cli
             Console.WriteLine("      --remote                         第二种方式：远程连接登录 (aka.ms/remoteconnect)");
             Console.WriteLine("      --code <地址或授权码>            配合 --remote 免交互回填");
             Console.WriteLine("      --no-browser                     配合 --remote 不自动拉起浏览器");
+            Console.WriteLine("      --external <用户名> --password <密码> [--auth-base <url>]   外置登录（LittleSkin 等 Yggdrasil）");
             Console.WriteLine("  logout                               登出并删除本地保存的账号凭据");
             Console.WriteLine("  whoami                               显示当前账号 (--json 输出结构化字段)");
             Console.WriteLine("  loaders <mcVersion>                  查询 fabric/quilt 可用加载器版本");
@@ -1194,13 +1597,27 @@ namespace Oxygen.Cli
             Console.WriteLine("  curseforge install <modId> <fileId>  下载（同上，Key 取自环境变量）");
             Console.WriteLine("  modpack <file.mrpack|zip>            解包安装整合包 (--instance <dir>)");
             Console.WriteLine("  download <url> <dest>                下载任意文件");
-            Console.WriteLine("  instance list|create|delete|duplicate|info|set|launch");
+            Console.WriteLine("  instance list|create|delete|duplicate|export|import|info|set|launch");
             Console.WriteLine("      instance create <名称> <版本> [--loader fabric] [--loader-version x]");
+            Console.WriteLine("      instance export <id> [zip路径]             导出实例（instance.json/mods/config/saves）");
+            Console.WriteLine("      instance import <zip路径> [新名称]          从 zip 导入实例（绝不覆盖已有实例）");
             Console.WriteLine("      instance set <id> java <java路径>          实例专属 Java");
             Console.WriteLine("      instance set <id> jvmargs <参数>           实例专属 JVM 参数");
             Console.WriteLine("      instance set <id> env KEY=VALUE            实例专属环境变量");
             Console.WriteLine("      instance launch <id>                       按实例配置启动");
             Console.WriteLine("  preflight <实例id | 游戏目录>        启动前 Mod 预校验（缺失前置 / ID 冲突）");
+            Console.WriteLine("  integrity check|repair <versionId>   校验 libraries/assets/客户端 jar 的 SHA1（repair 自动重下）");
+            Console.WriteLine("  backup world|game|list|restore|delete");
+            Console.WriteLine("      backup world <版本> [--world 世界名]     备份存档到 Oxygen/backup/world/<版本>/saves.zip");
+            Console.WriteLine("      backup game <版本> [--settings]        备份整个游戏目录（可选含版本设置）");
+            Console.WriteLine("      backup list                            列出全部备份（--version 指定游戏目录）");
+            Console.WriteLine("      backup restore <备份.zip>              恢复（已存在时自动用 (原名).backup{N}，绝不覆盖）");
+            Console.WriteLine("      backup delete <备份.zip>               删除备份");
+            Console.WriteLine("  server list|add|remove|rename|ping      servers.dat 服务器列表（--version 指定游戏目录）");
+            Console.WriteLine("      server add <名称> <地址[:端口]>         添加服务器    server ping  一次性查看多个服务器状态");
+            Console.WriteLine("  mod-update check|install-deps          模组更新检查（仅提示）/ 缺失前置自动下载");
+            Console.WriteLine("      --instance <id>  按实例的加载器与版本查询；或 <versionId> --loader fabric");
+            Console.WriteLine("  accounts list|switch|remove             多账号列表 / 切换 / 删除");
             Console.WriteLine("  java-download <主版本>               自动下载官方 Java 运行时到 runtime/");
             Console.WriteLine("  bedrock list|install|import-store|detect|detect-packages|manifest-refresh|installed");
             Console.WriteLine("  bedrock install-package|install-url|import-instance|deploy-loader|login|login-device|account|logout|launch|crash");
@@ -1219,6 +1636,12 @@ namespace Oxygen.Cli
             Console.WriteLine("      bedrock account                    检查已保存账号与票据是否有效");
             Console.WriteLine("      bedrock logout                     清除基岩版账号与票据缓存");
             Console.WriteLine("      bedrock launch <版本号> [--silent] 启动基岩版（启动前自动刷新票据）并解析崩溃日志");
+            Console.WriteLine("      bedrock ping <地址[:端口]> [更多...]  RakNet ping 基岩版服务器（在线人数/延迟/版本）");
+            Console.WriteLine("  authlib [--force]                    下载/更新 authlib-injector（外置登录自动注入）");
+            Console.WriteLine("  launch-log list|show|prune           启动记录 launch-*.json（--version 指定游戏目录）");
+            Console.WriteLine("      launch-log list [数量]             列出最近的启动记录");
+            Console.WriteLine("      launch-log show <json路径>         查看单次启动记录");
+            Console.WriteLine("      launch-log prune [保留条数]        清理最早的启动记录");
             Console.WriteLine("  proxy                                显示当前代理与认证中转状态");
             Console.WriteLine("  java [mcVersion]                     列出本机 Java 并显示自动选择结果");
             Console.WriteLine("  config show|path|get|set|reset       读写 <mc>/Oxygen/config.json");
@@ -1229,6 +1652,9 @@ namespace Oxygen.Cli
             Console.WriteLine("      config set javaMajor 17                    强制使用某个 Java 主版本");
             Console.WriteLine("      config set curseForgeApiKey <key>          填写 CurseForge Key（不硬编码）");
             Console.WriteLine("      config set authClientId <client_id>        微软登录用 Azure 应用 client_id（公开标识，非密钥）");
+            Console.WriteLine("      config set externalAuthBase <url>          外置登录地址，如 https://littleskin.cn/api/yggdrasil");
+            Console.WriteLine("      config set authlibInjectorUrl <url>       自定义 authlib-injector 元数据地址（默认官方 latest.json）");
+            Console.WriteLine("      config set skipModUpdatePrompt true        启动前不再提示模组更新");
             Console.WriteLine("      config set customMirror <前缀>=<替换>      自定义下载源（配合 downloadSource custom）");
             Console.WriteLine("      config set maxMemoryMb 8192                固定最大内存（不设则自动计算）");
             Console.WriteLine("      config set minMemoryMb 1024                固定最小内存");

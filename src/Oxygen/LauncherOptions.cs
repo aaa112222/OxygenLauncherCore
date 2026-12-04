@@ -99,6 +99,15 @@ namespace Oxygen
         /// <summary>BLoader 安装包地址（zip）。</summary>
         public string BedrockBLoaderUrl { get; set; }
 
+        /// <summary>外置登录（LittleSkin 等第三方 Yggdrasil）认证基址。</summary>
+        public string ExternalAuthBase { get; set; }
+
+        /// <summary>authlib-injector 元数据地址（默认官方 latest.json）；外置登录启动时用于自动下载注入器。</summary>
+        public string AuthlibInjectorUrl { get; set; }
+
+        /// <summary>authlib-injector jar 缓存目录（&lt;mc&gt;/Oxygen/authlib-injector）。</summary>
+        public string AuthlibInjectorDir => Path.Combine(ConfigDir, "authlib-injector");
+
         /// <summary>实例根目录（&lt;mc&gt;/Oxygen/instances）。</summary>
         public string InstancesDir => Path.Combine(ConfigDir, "instances");
 

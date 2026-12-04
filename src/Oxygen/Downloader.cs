@@ -149,7 +149,11 @@ namespace Oxygen
                         {
                             var actual = Util.ComputeSha1(tmp);
                             if (!string.Equals(actual, sha1, StringComparison.OrdinalIgnoreCase))
+                            {
+                                // 校验失败说明已下载的数据不可信，清空后重新下载
+                                CleanupPart(tmp);
                                 throw new IOException($"SHA1 mismatch for {Path.GetFileName(destPath)}: expected {sha1}, got {actual}");
+                            }
                         }
                         if (File.Exists(destPath)) File.Delete(destPath);
                         File.Move(tmp, destPath);
@@ -157,8 +161,8 @@ namespace Oxygen
                     }
                     catch (RateLimitException ex)
                     {
+                        // 保留已下载的部分，限流恢复后继续续传
                         lastError = ex;
-                        try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
                         if (++_rateLimitRetries > MaxRateLimitRetries)
                             throw new IOException("服务端持续限流，已放弃: " + Path.GetFileName(destPath), ex);
                         await Task.Delay(ex.RetryAfter, ct).ConfigureAwait(false);
@@ -166,14 +170,21 @@ namespace Oxygen
                     }
                     catch (Exception ex)
                     {
+                        // 保留 .part 与分块状态，下次（含下次启动）从断点继续
                         lastError = ex;
-                        try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
                         if (i < MaxRetries - 1)
                             await Task.Delay(500 * (i + 1), ct).ConfigureAwait(false);
                     }
                 }
             }
             throw new IOException($"Download failed: {url}\n{lastError?.Message}", lastError);
+        }
+
+        /// <summary>清理未完成的临时文件与分块状态。</summary>
+        private static void CleanupPart(string tmpPath)
+        {
+            try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+            try { if (File.Exists(tmpPath + ".partstate")) File.Delete(tmpPath + ".partstate"); } catch { }
         }
 
         /// <summary>下载核心：先探测服务端是否支持 Range，支持则分块并发，否则单流下载。</summary>
@@ -209,12 +220,37 @@ namespace Oxygen
                 }
                 catch
                 {
-                    // 分块失败（部分镜像不支持 Range 或连接被重置）→ 回退单流
-                    try { if (File.Exists(destPath)) File.Delete(destPath); } catch { }
+                    // 一块都没完成（镜像不支持 Range 或连接被重置）→ 清空后回退单流；
+                    // 已有完成的块则保留，交给上层重试续传。
+                    if (HasChunkProgress(destPath)) throw;
+                    CleanupPart(destPath);
                 }
             }
 
-            await DownloadSingleAsync(url, destPath, ct).ConfigureAwait(false);
+            // 单流下载；已有 .part 时从断点续传
+            long resumeFrom = 0;
+            if (rangeOk && File.Exists(destPath))
+            {
+                try { resumeFrom = new FileInfo(destPath).Length; } catch { resumeFrom = 0; }
+                if (total > 0 && resumeFrom >= total) return;
+            }
+            await DownloadSingleAsync(url, destPath, ct, resumeFrom).ConfigureAwait(false);
+        }
+
+        /// <summary>分块状态文件是否存在且有已完成的块。</summary>
+        private static bool HasChunkProgress(string destPath)
+        {
+            var state = destPath + ".partstate";
+            try
+            {
+                if (!File.Exists(state)) return false;
+                var lines = File.ReadAllLines(state);
+                return lines.Length > 1 && lines[1].Trim().Length > 0;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         /// <summary>以 Range: bytes=0-0 探测资源总长度与是否支持分块（返回 total, supportRange）。</summary>
@@ -244,18 +280,34 @@ namespace Oxygen
             }
         }
 
-        /// <summary>分块并发下载到同一临时文件的不同偏移处。</summary>
+        /// <summary>分块并发下载到同一临时文件的不同偏移处；已完成的块记录在 .partstate 中，中断后可续传。</summary>
         private async Task DownloadParallelAsync(string url, string destPath, long total, CancellationToken ct)
         {
             int chunks = (int)Math.Min(MaxConnectionsPerFile, Math.Max(1, total / MinChunkBytes));
             if (chunks <= 1)
             {
-                await DownloadSingleAsync(url, destPath, ct).ConfigureAwait(false);
+                long resumeFrom = 0;
+                if (File.Exists(destPath))
+                {
+                    try { resumeFrom = new FileInfo(destPath).Length; } catch { resumeFrom = 0; }
+                    if (resumeFrom >= total) return;
+                }
+                await DownloadSingleAsync(url, destPath, ct, resumeFrom).ConfigureAwait(false);
                 return;
             }
 
-            using (var fs = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite))
-                fs.SetLength(total);
+            var statePath = destPath + ".partstate";
+            var completed = LoadChunkState(statePath, total, chunks);
+
+            using (var fs = new FileStream(destPath, FileMode.OpenOrCreate, FileAccess.Write, FileShare.ReadWrite))
+            {
+                if (fs.Length != total) fs.SetLength(total);
+            }
+            if (completed == null)
+            {
+                completed = new HashSet<int>();
+                SaveChunkState(statePath, total, chunks, completed);
+            }
 
             var chunkSize = total / chunks;
             long reported = 0;
@@ -266,6 +318,8 @@ namespace Oxygen
             var tasks = new List<Task>();
             for (int i = 0; i < chunks; i++)
             {
+                if (completed.Contains(i)) continue;
+                int index = i;
                 long from = i * chunkSize;
                 long to = (i == chunks - 1) ? total - 1 : (from + chunkSize - 1);
                 tasks.Add(Task.Run(async () =>
@@ -275,6 +329,8 @@ namespace Oxygen
                         long got = await DownloadChunkWithRetryAsync(url, destPath, from, to, ct, () => Interlocked.Increment(ref rateLimited)).ConfigureAwait(false);
                         lock (gate)
                         {
+                            completed.Add(index);
+                            SaveChunkState(statePath, total, chunks, completed);
                             reported += got;
                             Progress?.Report(new KeyValuePair<long, long>(reported, total));
                         }
@@ -286,6 +342,8 @@ namespace Oxygen
                     }
                 }, ct));
             }
+
+            if (tasks.Count == 0) return;
 
             try
             {
@@ -301,6 +359,47 @@ namespace Oxygen
             var len = new FileInfo(destPath).Length;
             if (len != total)
                 throw new IOException($"分块下载长度不匹配: 期望 {total}, 实际 {len}");
+
+            try { File.Delete(statePath); } catch { }
+        }
+
+        /// <summary>读取分块完成状态；与当前总长度/分块数不匹配时返回 null（视为需要重新开始）。</summary>
+        private static HashSet<int> LoadChunkState(string statePath, long total, int chunks)
+        {
+            try
+            {
+                if (!File.Exists(statePath)) return null;
+                var lines = File.ReadAllLines(statePath);
+                if (lines.Length < 2) return null;
+                var header = lines[0].Split('|');
+                if (header.Length < 3) return null;
+                long savedTotal;
+                int savedChunks;
+                if (!long.TryParse(header[1], out savedTotal) || savedTotal != total) return null;
+                if (!int.TryParse(header[2], out savedChunks) || savedChunks != chunks) return null;
+
+                var set = new HashSet<int>();
+                foreach (var part in lines[1].Split(','))
+                {
+                    int idx;
+                    if (int.TryParse(part, out idx) && idx >= 0 && idx < chunks) set.Add(idx);
+                }
+                return set;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static void SaveChunkState(string statePath, long total, int chunks, HashSet<int> completed)
+        {
+            try
+            {
+                var list = string.Join(",", completed.OrderBy(i => i));
+                File.WriteAllText(statePath, "oxygen-part|" + total + "|" + chunks + Environment.NewLine + list);
+            }
+            catch { /* 状态写不进去只影响续传，不影响本次下载 */ }
         }
 
         private async Task<long> DownloadChunkWithRetryAsync(string url, string destPath, long from, long to, CancellationToken ct, Action onRateLimit)
@@ -365,25 +464,35 @@ namespace Oxygen
             return to - from + 1;
         }
 
-        private async Task DownloadSingleAsync(string url, string destPath, CancellationToken ct)
+        private async Task DownloadSingleAsync(string url, string destPath, CancellationToken ct, long resumeFrom = 0)
         {
             await WaitCooldownAsync(ct).ConfigureAwait(false);
-            using (var resp = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
+            using (var req = new HttpRequestMessage(HttpMethod.Get, url))
             {
-                ThrowIfRateLimited(resp);
-                resp.EnsureSuccessStatusCode();
-                long total = resp.Content.Headers.ContentLength ?? -1L;
-                using (var src = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false))
-                using (var dst = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                if (resumeFrom > 0) req.Headers.Range = new RangeHeaderValue(resumeFrom, null);
+                using (var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
                 {
-                    var buf = new byte[81920];
-                    long done = 0;
-                    int n;
-                    while ((n = await ReadWithStallTimeoutAsync(src, buf, buf.Length, ct).ConfigureAwait(false)) > 0)
+                    ThrowIfRateLimited(resp);
+                    resp.EnsureSuccessStatusCode();
+
+                    // 服务端忽略 Range 返回 200 → 只能从头下载
+                    bool append = resumeFrom > 0 && (int)resp.StatusCode == 206;
+                    long total = resp.Content.Headers.ContentLength ?? -1L;
+                    if (append && resp.Content.Headers.ContentRange != null && resp.Content.Headers.ContentRange.HasLength)
+                        total = resp.Content.Headers.ContentRange.Length.Value;
+
+                    using (var src = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                    using (var dst = new FileStream(destPath, append ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.None))
                     {
-                        await dst.WriteAsync(buf, 0, n, ct).ConfigureAwait(false);
-                        done += n;
-                        if (total > 0) Progress?.Report(new KeyValuePair<long, long>(done, total));
+                        var buf = new byte[81920];
+                        long done = append ? resumeFrom : 0;
+                        int n;
+                        while ((n = await ReadWithStallTimeoutAsync(src, buf, buf.Length, ct).ConfigureAwait(false)) > 0)
+                        {
+                            await dst.WriteAsync(buf, 0, n, ct).ConfigureAwait(false);
+                            done += n;
+                            if (total > 0) Progress?.Report(new KeyValuePair<long, long>(done, total));
+                        }
                     }
                 }
             }

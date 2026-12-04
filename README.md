@@ -4,6 +4,8 @@ Minecraft Java 版 + 基岩版（MCBE）启动器核心库（.NET Framework 4.8�
 
 安装、启动、内存分配、崩溃诊断、模组/光影/材质/整合包拉取、实例管理、Mod 预校验、Java 自动下载，以及基岩版的下载/登录/启动全部由核心完成，并且所有结果都是结构化对象，可直接 JSON 序列化丢给前端展示。
 
+用户资产保护也由核心承担：文件完整性校验与自动修复、存档与游戏目录备份（含增量备份）、`servers.dat` 服务器列表读写与批量状态查询、多账号管理与切换。
+
 ---
 
 ## 特性
@@ -11,22 +13,52 @@ Minecraft Java 版 + 基岩版（MCBE）启动器核心库（.NET Framework 4.8�
 | 能力 | 说明 |
 |---|---|
 | 原版安装 | 版本清单解析、继承链合并、libraries/natives/assets 下载，支持 BMCLAPI 镜像与并发分块下载 |
-| 账号登录 | 微软设备码 OAuth → XBL → XSTS → Minecraft 换票；远程连接（aka.ms/remoteconnect）回填登录；离线登录；`refresh_token` 用 DPAPI 加密落盘 |
+| 账号登录 | 微软设备码 OAuth → XBL → XSTS → Minecraft 换票；远程连接（aka.ms/remoteconnect）回填登录；离线登录；外置登录（LittleSkin 等标准 Yggdrasil）；`refresh_token` 用 DPAPI 加密落盘 |
+| 多账号 | 账号列表 + 切换 + 删除，兼容旧版单账号文件；`{ active, accounts[] }` 结构 |
 | 加载器 | Fabric / Quilt / Forge / NeoForge / OptiFine 一键安装，自动生成可启动版本 |
 | 启动 | 规则（rules）求值、参数模板替换、`${...}` 占位符、日志配置注入、版本隔离 |
 | 内存自动分配 | 按物理内存 + Java 32/64 位 + 游戏版本 + 模组数量自动给出 `-Xms/-Xmx` |
 | 崩溃诊断 | 日志/崩溃报告正则规则库，输出原因 + 解决方案 + 日志证据 + 置信度 |
+| 启动日志 | 运行时实时写 `game-*.log`，并落盘结构化 `launch-*.json`（命令行 / Java / 内存 / 退出码 / 诊断结论），可列举、回放、清理 |
 | 内容拉取 | Modrinth 搜索/详情/版本/下载，CurseForge 搜索/下载 |
 | 整合包 | `.mrpack`（Modrinth）与 `.zip`（CurseForge）解包安装，自动识别加载器与游戏版本 |
 | 配置 | `<mc>/Oxygen/config.json`，Java 选择、版本隔离、下载源、内存上限等 |
 | 网络代理 | 系统代理自动读取 / 关闭 / 自定义 HTTP 代理，统一下发给下载器与认证链路 |
 | 认证中转 | 微软认证端点可改写为国内中转地址（path 或 query 模式），应对超时 |
-| 实例模型 | 每个实例独立目录与配置：Java 路径、JVM 参数、游戏参数、环境变量、内存、预校验策略 |
+| 实例模型 | 每个实例独立目录与配置：Java 路径、JVM 参数、游戏参数、环境变量、内存、预校验策略、完整性校验开关 |
+| 实例导出/导入 | 实例整体打包为 zip（配置 / mods / config / saves / resourcepacks），导入绝不覆盖已有实例 |
 | Mod 预校验 | 启动前扫描 `mods`，解析 Fabric/Quilt/Forge/NeoForge 元数据，检测缺失前置与 Mod ID 冲突 |
+| 模组更新 | 只提示不强制；可按 ModId 查 Modrinth 匹配当前 loader + 游戏版本，自动补全缺失前置到 `mods/`；「不再询问」持久化到配置 |
+| 完整性校验 | 按版本清单校验 libraries / assets / 客户端 jar 的 SHA1，缺失或损坏自动重下 |
+| 备份 | 存档与整个游戏目录打包备份，支持增量备份、链式恢复、删除；恢复时旧数据一律改名为 `(原名).backup{N}`，绝不覆盖 |
+| 服务器列表 | `servers.dat`（NBT）读写，添加/删除/重命名/图标，批量并发 ping 查看多服务器状态 |
+| 下载续传 | 失败保留 `.part` / `.partstate`，下次按已下载长度 Range 续传；分块模式跨会话跳过已完成块 |
 | Java 自动下载 | 解析 Mojang 官方 runtime 清单，按组件匹配下载并解压到 `runtime/`，安装后校验 |
-| 基岩版 MCBE | Appx 包识别（UWP / GDK）、核心自持版本清单（远程 + 本地缓存 + 内置离线清单 + 本机合成）、隔离便携版与独立实例、加载器注入（LeviLamina / BLoader，事务式）、设备码账号票据、双分支启动与崩溃日志解析 |
+| 基岩版 MCBE | Appx 包识别（UWP / GDK）、核心自持版本清单（远程 + 本地缓存 + 内置离线清单 + 本机合成）、隔离便携版与独立实例、加载器注入（LeviLamina / BLoader，事务式）、设备码账号票据、双分支启动与崩溃日志解析、RakNet 服务器 ping |
 
 核心**不硬编码任何密钥**：CurseForge API Key 只从配置文件或环境变量 `CURSEFORGE_API_KEY` 读取；微软登录只用公开的 Azure 应用 `client_id`（见下节），不存在任何 client_secret，用户令牌全部在运行时产生。除 `client_id` / 第三方 API Key / 用户 token 外，清单地址与加载器地址全部由核心内置，用户无需填写。
+
+---
+
+## 2.2.0 更新摘要
+
+本次集中在**账号体系**与**用户资产保护**，全部为追加能力，不破坏既有接口。
+
+- **外置登录**：标准 Yggdrasil（`authenticate` / `refresh` / `validate`），适配 LittleSkin 等第三方皮肤站，返回统一 `MinecraftAccount`（`IsExternal = true`）。
+- **多账号管理**：`AccountStore` 从单账号升级为账号列表，`GetAccounts / SwitchAccount / RemoveAccount / RestoreAccount`，旧版 `accounts.json` 自动兼容。
+- **模组更新只提示**：启动前输出更新报告，不自动替换文件；`modUpdatePrompt` / `skipModUpdatePrompt` 控制是否询问与「不再询问」。
+- **缺失前置自动补全**：解析依赖树 → 按 ModId 查 Modrinth 匹配当前 loader + 游戏版本 → 自动下载到 `mods/`，装完重跑预校验。
+- **完整性校验与修复**：`integrity check|repair`，逐文件比对 SHA1，缺失/损坏自动重新下载；可在实例设置里独立开启。
+- **存档 / 游戏目录备份**：`<gameDir>/Oxygen/backup/world/<版本>/saves.zip` 与 `.../game/<版本>/game.zip`；可选把版本设置（版本 JSON / `instance.json` / 全局配置）一并打包。
+- **增量备份**：每份备份记录文件 SHA1 与 `base` 指向上一份，未变化文件不重复压缩；恢复自动按链展开。
+- **恢复绝不覆盖**：世界 → `WorldA.backup1`；游戏目录 → `<目录名>.backup1`；备份文件自身 → `saves.backup1.zip`，序号递增。
+- **服务器列表**：`servers.dat` 读写（NBT，与游戏内列表完全兼容）+ 批量并发 ping。
+- **实例导出 / 导入**：实例整体打包为 zip（`instance.json` / `mods` / `config` / `saves` / `resourcepacks`），导入解压到临时目录校验后再落位，绝不覆盖已有实例。
+- **启动日志写入文件**：运行时实时写 `game-*.log`，并额外落盘结构化 `launch-*.json`（完整命令行、Java、内存、退出码、诊断结论），可列举 / 回放 / 清理。
+- **Bedrock 服务器 ping**：RakNet UDP 无连接 ping，返回在线人数 / 延迟 / 版本 / MOTD，与 Java 版 TCP ping 并列。
+- **下载断点续传**：失败不再删除 `.part`，下次（含下次启动）按已有长度发 Range 续传；分块下载把已完成块记录在 `.partstate`，跨会话继续。
+- **缺失前置循环检测**：前置补全改为多轮循环——每轮下载后重新扫描，直到不再发现新缺失；已尝试过的 ModId 不再重试，前置互指也能自动终止。
+- **authlib-injector 注入**：外置账号启动时自动下载注入器并注入 `-javaagent`，外置登录开箱可用。
 
 ---
 
@@ -141,12 +173,36 @@ inst.Config.GameArgs = "--fullscreen";
 inst.Config.MaxMemoryMb = 8192;
 inst.Config.Environment["JAVA_TOOL_OPTIONS"] = "-Dfile.encoding=UTF-8";
 inst.Config.Preflight = "block";      // off / warn / block
+inst.Config.IntegrityCheck = true;     // 启动前校验 libraries/assets/jar 的 SHA1
+inst.Config.IntegrityRepair = true;    // 校验失败自动重下
+inst.Config.ModUpdateCheck = true;     // 启动前检查模组更新（只提示）
+inst.Config.AutoInstallDependencies = true;  // 缺失前置自动下载到 mods/
 inst.Save();
 
 var session = await client.LaunchInstanceAsync(inst.Id, account);
 ```
 
 实例目录结构：`<instances>/<id>/` 下含 `instance.json`、`mods/`、`config/`、`saves/`、`resourcepacks/` 等。`client.Instances` 提供 `List / Create / Delete / Duplicate / Get`。
+
+`LaunchInstanceAsync` 的启动前顺序（每一步都可独立开关）：完整性校验 → 自动修复 → Mod 预校验 → 缺失前置自动补全 → 模组更新提示（仅提示）。
+
+### 实例导出 / 导入（2.2.0）
+
+导出把整个实例目录打成 zip（跳过运行时 `logs/`），默认落在 `<mc>/Oxygen/exports/<id>-<时间>.zip`，同名文件绝不覆盖。导入先解压到 `.import-*` 临时目录并校验 `instance.json`，确认有效后才整体移入实例目录，因此损坏的包不会留下半成品：
+
+```csharp
+var exported = client.ExportInstance("1.20.1-survival");           // 可传第二个参数指定 zip 路径
+Console.WriteLine(exported.ToText());
+
+var imported = client.ImportInstance(exported.FilePath);           // 可传第二个参数覆盖显示名
+Console.WriteLine(imported.Id + " " + imported.Name);
+```
+
+```powershell
+Oxygen.Cli instance export 1.20.1-survival
+Oxygen.Cli instance export 1.20.1-survival D:\backup\survival.zip
+Oxygen.Cli instance import D:\backup\survival.zip 我的整合包
+```
 
 ---
 
@@ -233,6 +289,26 @@ Console.WriteLine(diagnosis.ToText());
 - refresh_token 与 XSTS 票据都用 Windows DPAPI（CurrentUser）加密落盘，位置在 `<bedrock>/auth/`；
 - `EnsureCredentialsAsync` 依次尝试内存缓存 → refresh_token 静默刷新 → 未过期 access_token，全部失效时抛 `reauth_required`；
 - 启动前调用一次即可保证账号票据有效；版权校验由游戏本身完成，核心不伪造权限。
+
+### 服务器状态 ping（2.2.0）
+
+基岩版使用 RakNet UDP 协议（Unconnected Ping / Pong），与 Java 版 TCP ping 完全不同，核心内置了独立实现：
+
+```csharp
+var one = await client.PingBedrockServerAsync("play.example.com", 19132, timeoutMs: 3000);
+Console.WriteLine(one.ToText());     // 在线 / 版本 / 人数 / MOTD / 延迟
+
+var many = await client.PingBedrockServersAsync(new[] { "a.example.com", "b.example.com:19132" });
+foreach (var s in many) Console.WriteLine(s.ToText());
+```
+
+- 地址支持 `主机`、`主机:端口`、`[IPv6]:端口`，缺省端口 19132
+- 返回 `Online`、`Version`、`Players/MaxPlayers`、`Motd`（`MotdLine1` / `MotdLine2`）、`LatencyMs`
+- 离线服务器返回 `Online = false` 并带失败原因，不会抛异常；批量查询内部并发，顺序与输入一致
+
+```powershell
+Oxygen.Cli bedrock ping play.example.com 1.2.3.4:19132
+```
 
 ### 没有微软商店怎么办
 
@@ -345,10 +421,69 @@ token 被撤销或过期时抛 `AuthException`，重新走一次设备码即可�
 var account = client.LoginOffline("Steve");  // UUID = MD5("OfflinePlayer:" + name)，与官方离线模式一致
 ```
 
+### 外置登录（LittleSkin 等 Yggdrasil）
+
+标准 Yggdrasil 协议（`authenticate` / `refresh` / `validate`），适配 LittleSkin、Blessing Skin 等第三方皮肤站。基址既可在配置里固定，也可每次传入：
+
+```csharp
+var account = await client.LoginExternalAsync(
+    username: "Steve",
+    password: "••••••",
+    baseUrl: "https://littleskin.cn/api/yggdrasil");   // 缺省读 config 的 externalAuthBase
+
+// account.IsExternal == true，AccessToken / ClientToken / Uuid 已填充
+// 之后再登录同一站点会优先走 refresh，失败才重新 authenticate
+```
+
+命令行：
+
+```powershell
+Oxygen.Cli config set externalAuthBase https://littleskin.cn/api/yggdrasil
+Oxygen.Cli login --external Steve --password "••••••"
+Oxygen.Cli login --external Steve            # 密码读环境变量 OXYGEN_EXTERNAL_PASSWORD
+```
+
+外置账号与微软 / 离线账号统一为 `MinecraftAccount`，`ApplyTo(settings, versionId)` 同样可用，启动链路无需区分来源。
+
+**authlib-injector 自动注入**：外置账号启动时核心会自动下载 `authlib-injector.jar`（缓存在 `<mc>/Oxygen/authlib-injector/`），并在 `BuildPlan` 的 JVM 参数中追加 `-javaagent:<jar>=<认证基址>`，同时预取认证服务器元数据（`-Dauthlibinjector.yggdrasil.prefetched`）。不需要用户手动下载或手写 JVM 参数：
+
+```csharp
+await client.EnsureAuthlibInjectorAsync();     // 手动预装/更新（force: true 强制刷新）
+await client.LaunchGameAsync(settings);        // 外置账号启动时自动注入
+```
+
+```powershell
+Oxygen.Cli authlib                 # 下载/更新注入器并打印将注入的参数
+Oxygen.Cli authlib --force         # 强制刷新到最新版
+Oxygen.Cli config set authlibInjectorUrl https://example.com/latest.json   # 自定义元数据地址
+```
+
+
+### 多账号管理与切换
+
+账号文件结构为 `{ active, accounts[] }`，旧版单账号文件会在首次读取时自动迁移。
+
+```csharp
+foreach (var acc in client.GetAccounts())          // 全部已保存账号
+    Console.WriteLine(acc.Name + "  " + acc.Uuid);
+
+var current = client.SwitchAccount("Steve");        // 按名字或 UUID 切换，返回当前账号
+client.RemoveAccount("Steve");                      // 删除指定账号（当前账号被删会自动切到下一个）
+var restored = client.RestoreAccount();             // 恢复上次使用的账号
+```
+
+命令行：
+
+```powershell
+Oxygen.Cli accounts list
+Oxygen.Cli accounts switch Steve
+Oxygen.Cli accounts remove Steve
+```
+
 ### 存取与安全
 
 - 账号文件 `<mc>/Oxygen/accounts.json`，Windows 下标记为隐藏文件
-- `refresh_token` 默认用 **DPAPI（CurrentUser）** 加密；不可用时降级为明文（文件仍隐藏）
+- 多账号全部存在同一文件内，`refresh_token` 逐个用 **DPAPI（CurrentUser）** 加密；不可用时降级为明文（文件仍隐藏）
 - `client.Logout()` 删除账号文件并清空 `CurrentAccount`
 - `client.CurrentAccount` / `client.AccountChanged` 供 UI 绑定
 - 未配置 `authClientId` 时，登录接口会抛出明确的错误提示，而不是静默失败
@@ -359,10 +494,204 @@ var account = client.LoginOffline("Steve");  // UUID = MD5("OfflinePlayer:" + na
 Oxygen.Cli login                    # 设备码流程
 Oxygen.Cli login --remote           # 远程连接流程 (aka.ms/remoteconnect)
 Oxygen.Cli login --offline Steve    # 离线
+Oxygen.Cli login --external Steve --password xxx   # 外置登录（LittleSkin 等）
 Oxygen.Cli login --silent           # 静默续期
 Oxygen.Cli whoami [--json]
+Oxygen.Cli accounts list            # 多账号
 Oxygen.Cli logout
 Oxygen.Cli launch 1.20.1 --account  # 用已保存账号启动
+```
+
+---
+
+## 下载与断点续传（2.2.0）
+
+[Downloader.cs](file:///d:/新建文件夹/net48launchercore/src/Oxygen/Downloader.cs) 的所有下载（版本、libraries、assets、模组、整合包、Java、基岩安装包）共用同一套续传逻辑：
+
+- 下载先写 `<目标>.part`，成功后校验 SHA1 再改名为正式文件；
+- 中断（断网、关闭程序、取消）时**保留 `.part`**，下次下载发现已存在部分内容时按 `Range: bytes=<已有长度>-` 追加，而不是从头再来；
+- 分块并发模式把「已完成的块」记录在 `<目标>.partstate`，跨会话继续时跳过这些块，只补剩余块；
+- 仅当最终校验失败（内容确实损坏）才清空 `.part` 与 `.partstate` 重新开始；
+- 服务器不支持 Range（返回 200 而非 206）时自动退化为整体重下，逻辑不会卡住。
+
+因此大文件（资源包、整合包、Java 运行时）在网络抖动或程序重启后都能接着下，不需要手动删临时文件。
+
+---
+
+## 完整性校验与修复（2.2.0）
+
+安装时校验之外，运行中文件损坏也有手段：按版本清单逐文件比对 SHA1，缺失或哈希不符的一律重新下载。
+
+```csharp
+var report = await client.CheckIntegrityAsync("1.20.1", progress);   // 只检查
+if (!report.Ok)
+{
+    Console.WriteLine(report.ToText());                              // 列出缺失 / 损坏的文件
+    report = await client.RepairIntegrityAsync("1.20.1", progress);  // 自动重下
+}
+```
+
+覆盖范围：`libraries/`、`assets/`（含索引与对象）、客户端 jar。可在实例设置里独立开关，启动前自动执行：
+
+```csharp
+inst.Config.IntegrityCheck = true;   // 启动前校验
+inst.Config.IntegrityRepair = true;  // 校验失败时自动修复
+```
+
+命令行：
+
+```powershell
+Oxygen.Cli integrity check 1.20.1
+Oxygen.Cli integrity repair 1.20.1
+Oxygen.Cli instance set 生存服 integrity true
+Oxygen.Cli instance set 生存服 integrity-repair true
+```
+
+---
+
+## 备份与恢复（2.2.0）
+
+### 目录约定
+
+```
+<gameDir>/Oxygen/backup/
+  world/<版本>/saves.zip        # 存档备份
+  world/<版本>/saves.backup1.zip
+  game/<版本>/game.zip          # 整个游戏目录备份
+  game/<版本>/game.backup1.zip
+```
+
+每份备份内附带 `oxygen-backup.json` 清单：备份类型、版本、时间、包含的世界/目录名、是否含版本设置，以及**每个文件的 SHA1** 与 `base`（上一份备份）。
+
+### 备份
+
+```csharp
+var world = client.BackupWorlds(gameDir, "1.20.1");                    // 全部世界
+var one   = client.BackupWorlds(gameDir, "1.20.1", new[] { "WorldA" }); // 指定世界
+var game  = client.BackupGame(gameDir, "1.20.1", includeVersionSettings: true);
+Console.WriteLine(game.ToText());   // 已备份游戏: 1.20.1 → ...（增量备份，基于 game.backup1.zip，跳过 N 个未变化文件）
+```
+
+`includeVersionSettings` 为 `true` 时，额外把版本 JSON、`instance.json` 与全局配置一并打包，恢复时一并还原。
+
+### 增量
+
+再次备份时与上一份（整条链）比对文件哈希，**未变化的文件不重复压缩**，只写入新增/修改的文件，并记录 `base` 指向上一份。恢复时自动按链展开，先应用基准备份再覆盖当前备份，结果与全量备份完全一致。
+
+### 恢复：绝不覆盖
+
+| 对象 | 已有同名内容时 |
+|---|---|
+| 世界 | 先把 `WorldA` 改名为 `WorldA.backup1`，再把备份解压回 `WorldA` |
+| 游戏目录 | 先把 `<目录>` 改名为 `<目录>.backup1`，再解压回原路径 |
+| 备份文件 | 旧的 `saves.zip` 改名为 `saves.backup1.zip`，新备份用原名 |
+| 版本设置 | 目标文件已存在时改名为 `xxx.backupN.json` |
+
+序号自动递增（`backup1` → `backup2` → …），从不原地替换。若原目录被游戏进程占用导致无法改名，则退化为解压到 `.backupN` 目录，仍然不破坏现有数据。
+
+```csharp
+var result = client.RestoreWorldBackup(zipPath, gameDir);
+Console.WriteLine(result.ToText());   // 已恢复世界备份: WorldA → ...\saves
+var gameResult = client.RestoreGameBackup(gameZipPath, gameDir);
+Console.WriteLine(gameResult.ToText()); // 已恢复游戏备份: 1.20.1 → ...
+```
+
+### 列表与删除
+
+```csharp
+foreach (var b in client.ListBackups(gameDir)) Console.WriteLine(b.ToText());
+
+string reason;
+client.DeleteBackup(zipPath, out reason);   // 若该备份是其它增量备份的 base，会拒绝删除并给出原因
+```
+
+命令行：
+
+```powershell
+Oxygen.Cli backup world 1.20.1
+Oxygen.Cli backup world 1.20.1 --world WorldA
+Oxygen.Cli backup game 1.20.1 --settings
+Oxygen.Cli backup list --version 1.20.1
+Oxygen.Cli backup restore "<...>\saves.zip" --version 1.20.1
+Oxygen.Cli backup delete "<...>\saves.zip"
+```
+
+---
+
+## 服务器列表（2.2.0）
+
+直接读写游戏的 `servers.dat`（NBT 格式，与游戏内列表完全兼容），无需进游戏手动添加。
+
+```csharp
+var list = client.LoadServers(gameDir);
+list.Add("生存服", "mc.example.com:25565", acceptTextures: true);
+list.Rename("生存服", "新名字");
+list.Remove("mc.example.com");
+list.SetIcon("生存服", "data:image/png;base64,...");
+list.Save();
+Console.WriteLine(list.ToText());
+```
+
+批量查状态（并发，一次拿到全部服务器的 MOTD / 在线人数 / 延迟 / 图标）：
+
+```csharp
+var statuses = await client.PingServerListAsync(gameDir);          // 直接查 servers.dat 里全部服务器
+var custom   = await client.PingServersAsync(new[] { "a.com", "b.com:25566" });
+foreach (var s in statuses) Console.WriteLine(s.ToText());          // 在线 / 离线 / 人数 / 延迟
+```
+
+命令行：
+
+```powershell
+Oxygen.Cli server list --version 1.20.1
+Oxygen.Cli server add 生存服 mc.example.com:25565 --version 1.20.1
+Oxygen.Cli server rename 生存服 新名字 --version 1.20.1
+Oxygen.Cli server remove 生存服 --version 1.20.1
+Oxygen.Cli server ping --version 1.20.1
+```
+
+---
+
+## 模组更新与前置补全（2.2.0）
+
+### 只提示，不强制
+
+启动前扫描 `mods`，按 ModId 查 Modrinth 匹配当前加载器与游戏版本，输出「有更新」报告，**不会自动替换任何文件**。
+
+```csharp
+var report = await client.CheckModUpdatesAsync(modsDir, "fabric", "1.20.1", progress);
+Console.WriteLine(report.ToText());
+```
+
+是否提示由配置控制，「不再询问」会持久化：
+
+```csharp
+client.SetModUpdatePrompt(enabled: true, skip: false);   // 每次启动前询问
+client.SetModUpdatePrompt(enabled: false, skip: true);   // 不再询问
+```
+
+配置项：`modUpdatePrompt`（`true` / `false` / 留空=默认提示）、`skipModUpdatePrompt`（`true` = 不再询问）。
+
+### 缺失前置自动补全
+
+预校验发现缺失前置时，按 ModId 查 Modrinth 中**适配当前加载器与游戏版本**的版本，自动下载到 `mods/`，装完重跑预校验。
+
+**循环检测（2.2.0）**：新下载的前置自身可能还缺前置，因此补全改为多轮循环——每轮结束后重新扫描 `mods` 目录，把新出现的缺失并入下一轮；已尝试过的 ModId 不会重复下载，最多 6 轮自动终止（前置互指、循环依赖不会死循环）。返回结果里包含每一轮的下载记录与最终残留缺失：
+
+```csharp
+inst.Config.AutoInstallDependencies = true;   // 实例级开关
+var result = await client.InstallMissingModDependenciesAsync(modsDir, "fabric", "1.20.1", progress);
+Console.WriteLine(result.ToText());           // 含轮次与最终仍未补全的清单
+```
+
+命令行：
+
+```powershell
+Oxygen.Cli mod-update check 1.20.1 --loader fabric
+Oxygen.Cli mod-update install-deps 1.20.1 --loader fabric
+Oxygen.Cli mod-update check --instance 生存服
+Oxygen.Cli instance set 生存服 auto-deps true
+Oxygen.Cli config set skipModUpdatePrompt true
 ```
 
 ---
@@ -432,6 +761,27 @@ Oxygen.Cli launch 1.20.1 --account  # 用已保存账号启动
 - `client.AnalyzeLastCrash(versionId)` —— 分析上次运行留下的 `latest.log` / `crash-reports`
 - `client.ExportLastCrashReport(versionId)` —— 导出可整体分享的诊断报告，返回文件路径
 - `client.Explain(ex, versionId)` —— 把启动前异常转成统一诊断结果
+
+### 启动日志落盘（2.2.0）
+
+每次启动都会在 `<gameDir>/Oxygen/logs/` 下写两份文件：
+
+- `game-<时间>.log`：运行时实时追加的完整输出（原有能力）
+- `launch-<时间>.json`：结构化启动记录，启动时先落盘基础信息（版本、账号、Java、内存、JVM 参数），进程退出后补全退出码与诊断结论（崩溃标题 / 解决方案）
+
+```csharp
+foreach (var r in client.ListLaunchLogs(gameDir, max: 20))
+    Console.WriteLine(r.StartedAt + " " + r.VersionId + " 退出码 " + r.ExitCode + " " + r.DiagnosisTitle);
+
+var record = client.ReadLaunchLog(path);       // 反序列化单条记录
+client.PruneLaunchLogs(gameDir, keep: 50);     // 只保留最近 50 条，退出时自动执行
+```
+
+```powershell
+Oxygen.Cli launch-log list 10
+Oxygen.Cli launch-log show <json路径>
+Oxygen.Cli launch-log prune 50
+```
 
 ---
 
@@ -520,6 +870,10 @@ var pack = await client.Modpacks.InstallAsync(@"D:\pack.mrpack", @"D:\instances\
 | `authRelayBase` / `authRelayMode` | 认证接口中转基址与模式（`path` / `query`） |
 | `bedrockManifestUrl` / `bedrockDirectory` | 基岩版清单地址（留空用核心默认）与安装根目录 |
 | `bedrockLipUrl` / `bedrockBLoaderUrl` | 加载器工具地址覆盖项（留空用核心默认） |
+| `externalAuthBase` | 外置登录（Yggdrasil）基址，如 `https://littleskin.cn/api/yggdrasil` |
+| `modUpdatePrompt` | 启动前是否提示模组更新（留空 = 提示） |
+| `skipModUpdatePrompt` | `true` = 不再询问模组更新 |
+| `autoInstallModDependencies` | 是否自动补全缺失前置（实例级 `autoInstallDependencies` 可覆盖） |
 
 ```csharp
 client.Config;                 // 当前配置
@@ -563,6 +917,33 @@ Oxygen.Cli bedrock import-instance "D:\pkg\Minecraft-1.21.50.msixbundle" "生存
 Oxygen.Cli bedrock login-device
 Oxygen.Cli bedrock deploy-loader 生存服 --loader levi
 Oxygen.Cli proxy
+
+# 2.2.0 新增
+Oxygen.Cli login --external Steve --password xxx --auth-base https://littleskin.cn/api/yggdrasil
+Oxygen.Cli accounts list
+Oxygen.Cli accounts switch Steve
+Oxygen.Cli accounts remove Steve
+Oxygen.Cli integrity check 1.20.1
+Oxygen.Cli integrity repair 1.20.1
+Oxygen.Cli backup world 1.20.1 --world WorldA
+Oxygen.Cli backup game 1.20.1 --settings
+Oxygen.Cli backup list --version 1.20.1
+Oxygen.Cli backup restore "<...>\Oxygen\backup\world\1.20.1\saves.zip" --version 1.20.1
+Oxygen.Cli backup delete "<...>\saves.zip"
+Oxygen.Cli server add 生存服 mc.example.com:25565 --version 1.20.1
+Oxygen.Cli server ping --version 1.20.1
+Oxygen.Cli mod-update check 1.20.1 --loader fabric
+Oxygen.Cli mod-update install-deps 1.20.1 --loader fabric
+Oxygen.Cli config set skipModUpdatePrompt true
+# 2.2.0 追加
+Oxygen.Cli instance export 1.20.1-survival
+Oxygen.Cli instance import D:\backup\survival.zip 我的整合包
+Oxygen.Cli launch-log list 10
+Oxygen.Cli launch-log show "<...>\Oxygen\logs\launch-....json"
+Oxygen.Cli launch-log prune 50
+Oxygen.Cli bedrock ping play.example.com 1.2.3.4:19132
+Oxygen.Cli authlib
+Oxygen.Cli config set authlibInjectorUrl https://example.com/latest.json
 ```
 
 常用全局选项：`--dir`（.minecraft 目录）、`--java`、`--mirror`、`--threads`、`--parallel`、`--isolate`、`--no-config`、`--proxy`、`--relay`。
@@ -578,17 +959,21 @@ src/Oxygen/
   OxygenConfig.cs        用户配置读写与恢复默认
   VersionResolver.cs     版本清单与继承链
   MinecraftInstaller.cs  libraries / natives / assets
-  Downloader.cs          HTTP 分块并发下载 + sha1
-  Launcher.cs            启动计划构建与进程启动
-  GameSession.cs         运行会话、实时输出、退出诊断
+  Downloader.cs          HTTP 分块并发下载 + sha1 + 断点续传（.part / .partstate）
+  Launcher.cs            启动计划构建与进程启动（含 authlib-injector 注入）
+  GameSession.cs         运行会话、实时输出、退出诊断、启动记录落盘
   MemoryAdvisor.cs       内存自动分配
-  Diagnostics/           日志读取、崩溃规则库、诊断结果
+  Diagnostics/           日志读取、崩溃规则库、诊断结果、launch-*.json 启动记录
   Loaders/               Fabric/Quilt/Forge/NeoForge/OptiFine
   Mods/                  Modrinth / CurseForge / 整合包 / ModPreflight 预校验
   Net/                   代理设置（ProxySettings）、认证端点与中转（AuthEndpoints）
-  Instances/             实例模型与管理器
+  Instances/             实例模型、管理器与导出/导入
   Java/                  Java 运行时自动下载
-  Bedrock/               包识别/自持清单/实例/加载器/账号票据/启动/崩溃解析
+  Authentication/        微软 / 远程连接 / 离线 / 外置登录、多账号存储、authlib-injector
+  Integrity/             libraries / assets / 客户端 jar 的 SHA1 校验与修复
+  Backup/                存档与游戏目录备份（增量、链式恢复、绝不覆盖）
+  Servers/               servers.dat（NBT）读写与服务器批量 ping
+  Bedrock/               包识别/自持清单/实例/加载器/账号票据/启动/崩溃解析/RakNet ping
 src/Oxygen.Cli/          命令行入口
 ```
 

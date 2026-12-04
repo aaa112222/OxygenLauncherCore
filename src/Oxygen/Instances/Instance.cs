@@ -44,6 +44,18 @@ namespace Oxygen
         /// <summary>启动前 Mod 预校验：off / warn / block。</summary>
         [JsonProperty("preflight")] public string Preflight { get; set; } = "warn";
 
+        /// <summary>启动前校验 libraries / assets / 客户端 jar 的 SHA1（版本独立设置）。</summary>
+        [JsonProperty("integrityCheck")] public bool IntegrityCheck { get; set; }
+
+        /// <summary>校验发现缺失或损坏时自动重新下载修复。</summary>
+        [JsonProperty("integrityRepair")] public bool IntegrityRepair { get; set; } = true;
+
+        /// <summary>启动前检查 Mod 更新（仅提示，不自动更新）。</summary>
+        [JsonProperty("modUpdateCheck")] public bool ModUpdateCheck { get; set; } = true;
+
+        /// <summary>启动前自动补全缺失的必需前置 Mod。</summary>
+        [JsonProperty("autoInstallDependencies")] public bool AutoInstallDependencies { get; set; } = true;
+
         [JsonProperty("icon")] public string Icon { get; set; }
         [JsonProperty("notes")] public string Notes { get; set; }
         [JsonProperty("createdAt")] public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
@@ -59,6 +71,23 @@ namespace Oxygen
                     case "block": return ModPreflightMode.Block;
                     default: return ModPreflightMode.Warn;
                 }
+            }
+        }
+
+        /// <summary>从 instance.json 读取配置；文件缺失或内容非法时返回 null。</summary>
+        public static InstanceConfig Load(string path)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(path) || !File.Exists(path)) return null;
+                var cfg = JsonConvert.DeserializeObject<InstanceConfig>(File.ReadAllText(path, Encoding.UTF8));
+                if (cfg == null) return null;
+                if (cfg.Environment == null) cfg.Environment = new Dictionary<string, string>();
+                return cfg;
+            }
+            catch
+            {
+                return null;
             }
         }
     }

@@ -93,6 +93,21 @@ namespace Oxygen
         /// <summary>基岩版安装目录；为空使用默认（%LOCALAPPDATA%\Oxygen\bedrock）。</summary>
         [JsonProperty("bedrockDirectory")] public string BedrockDirectory { get; set; }
 
+        /// <summary>外置登录（LittleSkin 等第三方 Yggdrasil）认证基址，如 https://littleskin.cn/api/yggdrasil。</summary>
+        [JsonProperty("externalAuthBase")] public string ExternalAuthBase { get; set; }
+
+        /// <summary>authlib-injector 元数据地址（默认官方 latest.json）；外置登录启动时自动下载注入器。</summary>
+        [JsonProperty("authlibInjectorUrl")] public string AuthlibInjectorUrl { get; set; }
+
+        /// <summary>启动前是否提示模组更新（仅提示，不强制更新）；为空按默认 true。</summary>
+        [JsonProperty("modUpdatePrompt")] public bool? ModUpdatePrompt { get; set; }
+
+        /// <summary>用户选择「不再询问」后为 true，启动前不再检查/提示模组更新。</summary>
+        [JsonProperty("skipModUpdatePrompt")] public bool SkipModUpdatePrompt { get; set; }
+
+        /// <summary>启动前自动补全缺失的必需前置 Mod。</summary>
+        [JsonProperty("autoInstallModDependencies")] public bool? AutoInstallModDependencies { get; set; }
+
         public static string PathFor(string minecraftDir)
         {
             return Path.Combine(minecraftDir ?? "", "Oxygen", FileName);
@@ -241,6 +256,12 @@ namespace Oxygen
             if (string.IsNullOrEmpty(options.AuthClientId) && !string.IsNullOrEmpty(AuthClientId))
                 options.AuthClientId = AuthClientId;
 
+            if (string.IsNullOrEmpty(options.ExternalAuthBase) && !string.IsNullOrEmpty(ExternalAuthBase))
+                options.ExternalAuthBase = ExternalAuthBase;
+
+            if (string.IsNullOrEmpty(options.AuthlibInjectorUrl) && !string.IsNullOrEmpty(AuthlibInjectorUrl))
+                options.AuthlibInjectorUrl = AuthlibInjectorUrl;
+
             if (MaxDownloadThreads.HasValue && options.MaxDownloadThreads == 4)
                 options.MaxDownloadThreads = MaxDownloadThreads.Value;
 
@@ -284,6 +305,7 @@ namespace Oxygen
             cfg.BedrockManifestUrl = options.BedrockManifestUrl;
             cfg.BedrockLipUrl = options.BedrockLipUrl;
             cfg.BedrockBLoaderUrl = options.BedrockBLoaderUrl;
+            cfg.ExternalAuthBase = options.ExternalAuthBase;
             return cfg;
         }
 

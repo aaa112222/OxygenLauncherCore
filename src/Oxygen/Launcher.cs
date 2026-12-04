@@ -46,6 +46,15 @@ namespace Oxygen
         public string UserType { get; set; }
         public string UserProperties { get; set; }
         public string ClientId { get; set; }
+
+        /// <summary>authlib-injector 的 jar 路径；非空时自动注入 -javaagent（外置登录必需）。</summary>
+        public string AuthlibInjectorJar { get; set; }
+
+        /// <summary>外置登录认证服务器根地址（authlib-injector 的注入参数）。</summary>
+        public string ExternalAuthBase { get; set; }
+
+        /// <summary>可选的预取 API 元数据（Base64），注入 -Dauthlibinjector.yggdrasil.prefetched 以减少启动时的网络请求。</summary>
+        public string AuthlibInjectorPrefetched { get; set; }
     }
 
     /// <summary>Mod 预校验策略。</summary>
@@ -182,6 +191,18 @@ namespace Oxygen
             {
                 var logArg = Substitute(version.Logging.Client.Argument, map);
                 jvmArgs.AddRange(SplitArgs(logArg));
+            }
+
+            // 外置登录：注入 authlib-injector（必须在 -cp 之后、主类之前）
+            if (!string.IsNullOrEmpty(settings.AuthlibInjectorJar))
+            {
+                var apiRoot = settings.ExternalAuthBase;
+                if (string.IsNullOrWhiteSpace(apiRoot) && _options != null) apiRoot = _options.ExternalAuthBase;
+                if (string.IsNullOrWhiteSpace(apiRoot))
+                    throw new InvalidOperationException("外置登录需要认证服务器地址（externalAuthBase / authlib-injector 注入参数）");
+                jvmArgs.Add("-javaagent:" + settings.AuthlibInjectorJar + "=" + apiRoot.TrimEnd('/'));
+                if (!string.IsNullOrEmpty(settings.AuthlibInjectorPrefetched))
+                    jvmArgs.Add("-Dauthlibinjector.yggdrasil.prefetched=" + settings.AuthlibInjectorPrefetched);
             }
 
             var gameArgs = new List<string>();

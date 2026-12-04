@@ -155,5 +155,19 @@ namespace Oxygen.Bedrock
         {
             return Versions.ListInstalled();
         }
+
+        /// <summary>ping 单个基岩版服务器（RakNet UDP，默认端口 19132）。</summary>
+        public Task<BedrockServerStatus> PingServerAsync(string address, int timeoutMs = 3000,
+            CancellationToken ct = default(CancellationToken))
+        {
+            return BedrockPinger.PingAsync(address, timeoutMs, ct);
+        }
+
+        /// <summary>一次性查看多个基岩版服务器状态（并发）。</summary>
+        public Task<List<BedrockServerStatus>> PingServersAsync(IEnumerable<string> addresses, int timeoutMs = 3000,
+            CancellationToken ct = default(CancellationToken))
+        {
+            return BedrockPinger.PingAllAsync(addresses, timeoutMs, ct);
+        }
     }
 }

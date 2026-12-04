@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
+using Oxygen.Diagnostics;
 
 namespace Oxygen
 {
@@ -18,6 +19,9 @@ namespace Oxygen
         public double DurationSeconds { get; set; }
         public string LogPath { get; set; }
         public string ReportPath { get; set; }
+
+        /// <summary>结构化启动记录（launch-*.json）路径。</summary>
+        public string LaunchLogPath { get; set; }
         public DiagnosisResult Diagnosis { get; set; }
 
         public string Summary
@@ -37,6 +41,7 @@ namespace Oxygen
             sb.AppendLine("退出码: " + ExitCode + "，运行时长: " + DurationSeconds.ToString("F1") + " 秒");
             if (Diagnosis != null) sb.AppendLine(Diagnosis.ToText());
             if (!string.IsNullOrEmpty(LogPath)) sb.AppendLine("运行日志: " + LogPath);
+            if (!string.IsNullOrEmpty(LaunchLogPath)) sb.AppendLine("启动记录: " + LaunchLogPath);
             if (!string.IsNullOrEmpty(ReportPath)) sb.AppendLine("诊断报告: " + ReportPath);
             return sb.ToString().TrimEnd();
         }
@@ -57,12 +62,16 @@ namespace Oxygen
         private DateTime _startedAt;
         private int _exitCode;
         private bool _completed;
+        private LaunchLogRecord _launchRecord;
 
         public Process Process { get; }
         public LaunchPlan Plan { get; }
         public string VersionId { get; }
         public string GameDir { get; }
         public string LogPath { get; }
+
+        /// <summary>本次启动的结构化记录（&lt;logs&gt;/launch-*.json），退出后含诊断结论。</summary>
+        public string LaunchLogPath { get; private set; }
 
         public event Action<string> OutputReceived;
         public event Action<GameExitReport> Exited;
@@ -88,6 +97,7 @@ namespace Oxygen
             _startedAt = DateTime.Now;
             Util.EnsureDirectory(Path.GetDirectoryName(LogPath));
             _writer = new StreamWriter(LogPath, false, new UTF8Encoding(false)) { AutoFlush = true };
+            WriteLaunchLogStart();
 
             Process.Exited += OnProcessExited;
             Process.OutputDataReceived += (s, e) => { if (e.Data != null) Append(e.Data, false); };
@@ -101,11 +111,70 @@ namespace Oxygen
         internal void MarkStartFailed(Exception ex)
         {
             _startedAt = DateTime.Now;
+            WriteLaunchLogStart();
             var ctx = BuildContext();
             ctx.StartFailed = true;
             var diag = CrashAnalyzer.AnalyzeStartFailure(ex, ctx);
             Append("[启动失败] " + ex.Message, true);
             Complete(-1, true, diag);
+        }
+
+        /// <summary>启动瞬间落盘一条结构化记录（含完整命令行），退出时再补全结果。</summary>
+        private void WriteLaunchLogStart()
+        {
+            try
+            {
+                var logDir = Path.GetDirectoryName(LogPath);
+                LaunchLogPath = LaunchLog.CreatePath(logDir, VersionId);
+                _launchRecord = new LaunchLogRecord
+                {
+                    VersionId = VersionId,
+                    InstanceId = Path.GetFileName(GameDir?.TrimEnd(Path.DirectorySeparatorChar) ?? ""),
+                    GameDirectory = GameDir,
+                    JavaPath = Plan?.JavaExecutable,
+                    JavaMajor = _java?.Runtime != null ? _java.Runtime.MajorVersion : 0,
+                    MainClass = Plan?.MainClass,
+                    ClassPath = Plan?.ClassPath,
+                    JvmArgs = Plan?.JvmArgs?.ToList() ?? new List<string>(),
+                    GameArgs = Plan?.GameArgs?.ToList() ?? new List<string>(),
+                    MinMemoryMb = Plan?.MinMemoryMb ?? 0,
+                    MaxMemoryMb = Plan?.MaxMemoryMb ?? 0,
+                    StartedAt = _startedAt,
+                    LogPath = LogPath
+                };
+                LaunchLog.Write(LaunchLogPath, _launchRecord);
+            }
+            catch
+            {
+                LaunchLogPath = null;
+            }
+        }
+
+        /// <summary>退出后补全结构化记录（退出码 / 时长 / 诊断结论）。</summary>
+        private void WriteLaunchLogEnd(GameExitReport report)
+        {
+            if (string.IsNullOrEmpty(LaunchLogPath) || _launchRecord == null || report == null) return;
+            try
+            {
+                _launchRecord.ExitedAt = DateTime.Now;
+                _launchRecord.ExitCode = report.ExitCode;
+                _launchRecord.Crashed = report.Crashed;
+                _launchRecord.StartFailed = report.StartFailed;
+                _launchRecord.DurationSeconds = report.DurationSeconds;
+                _launchRecord.LogPath = report.LogPath;
+                _launchRecord.ReportPath = report.ReportPath;
+                if (report.Diagnosis != null)
+                {
+                    _launchRecord.DiagnosisTitle = report.Diagnosis.Title;
+                    _launchRecord.DiagnosisCategory = report.Diagnosis.Category;
+                    _launchRecord.DiagnosisSolution = report.Diagnosis.Solutions != null
+                        ? string.Join("；", report.Diagnosis.Solutions)
+                        : null;
+                }
+                LaunchLog.Write(LaunchLogPath, _launchRecord);
+                LaunchLog.Prune(Path.GetDirectoryName(LaunchLogPath));
+            }
+            catch { }
         }
 
         private void Append(string line, bool isError)
@@ -158,8 +227,11 @@ namespace Oxygen
                 DurationSeconds = (DateTime.Now - _startedAt).TotalSeconds,
                 LogPath = LogPath,
                 ReportPath = reportPath,
+                LaunchLogPath = LaunchLogPath,
                 Diagnosis = diagnosis
             };
+
+            WriteLaunchLogEnd(report);
 
             try { Exited?.Invoke(report); } catch { }
             _completion.TrySetResult(report);

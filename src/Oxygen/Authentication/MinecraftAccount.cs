@@ -19,8 +19,11 @@ namespace Oxygen.Authentication
         /// <summary>用于 --accessToken 的令牌；离线账号为占位值 "0"。</summary>
         public string AccessToken { get; set; }
 
-        /// <summary>msa（微软正版）| offline（离线）。</summary>
+        /// <summary>msa（微软正版）| offline（离线）| external（外置登录）。</summary>
         public string UserType { get; set; } = "msa";
+
+        /// <summary>外置登录（第三方 Yggdrasil）的认证基址；仅 UserType=external 时有值。</summary>
+        public string ExternalAuthBase { get; set; }
 
         /// <summary>Xbox 用户 ID，正版账号才有。</summary>
         public string Xuid { get; set; }
@@ -41,11 +44,18 @@ namespace Oxygen.Authentication
             get { return string.Equals(UserType, "offline", StringComparison.OrdinalIgnoreCase); }
         }
 
+        /// <summary>是否为外置登录账号。</summary>
+        [JsonIgnore]
+        public bool IsExternal
+        {
+            get { return string.Equals(UserType, ExternalAuth.UserType, StringComparison.OrdinalIgnoreCase); }
+        }
+
         /// <summary>访问令牌是否已过期（离线账号恒为 false）。</summary>
         [JsonIgnore]
         public bool IsExpired
         {
-            get { return !IsOffline && ExpiresAtUtc != default(DateTime) && ExpiresAtUtc <= DateTime.UtcNow; }
+            get { return !IsOffline && !IsExternal && ExpiresAtUtc != default(DateTime) && ExpiresAtUtc <= DateTime.UtcNow; }
         }
 
         /// <summary>微软 refresh_token，仅用于静默续期与持久化，不对外序列化。</summary>
@@ -72,13 +82,17 @@ namespace Oxygen.Authentication
         public string ToText()
         {
             var sb = new StringBuilder();
-            sb.AppendLine("账号: " + Name + "  (" + (IsOffline ? "离线" : "微软正版") + ")");
+            var kind = IsOffline ? "离线" : (IsExternal ? "外置登录" : "微软正版");
+            sb.AppendLine("账号: " + Name + "  (" + kind + ")");
             sb.AppendLine("UUID: " + Uuid);
+            if (IsExternal && !string.IsNullOrEmpty(ExternalAuthBase))
+                sb.AppendLine("认证服务器: " + ExternalAuthBase);
             if (!IsOffline)
             {
                 if (!string.IsNullOrEmpty(Xuid)) sb.AppendLine("XUID: " + Xuid);
                 if (!string.IsNullOrEmpty(SkinUrl)) sb.AppendLine("皮肤: " + SkinUrl);
-                sb.AppendLine("令牌过期: " + (ExpiresAtUtc == default(DateTime) ? "未知" : ExpiresAtUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")));
+                if (!IsExternal)
+                    sb.AppendLine("令牌过期: " + (ExpiresAtUtc == default(DateTime) ? "未知" : ExpiresAtUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")));
             }
             return sb.ToString().TrimEnd();
         }

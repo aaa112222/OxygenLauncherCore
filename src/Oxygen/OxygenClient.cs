@@ -2,11 +2,16 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Oxygen.Authentication;
+using Oxygen.Backup;
+using Oxygen.Bedrock;
+using Oxygen.Integrity;
 using Oxygen.Loaders;
 using Oxygen.Mods;
+using Oxygen.Servers;
 
 namespace Oxygen
 {
@@ -31,6 +36,15 @@ namespace Oxygen
 
         /// <summary>基岩版（MCBE）下载 / 认证 / 启动独立模块。</summary>
         public Bedrock.BedrockClient Bedrock { get; }
+
+        /// <summary>存档 / 游戏目录备份管理。</summary>
+        public BackupManager Backups { get; }
+
+        /// <summary>文件完整性校验与修复（libraries / assets / 客户端 jar）。</summary>
+        public IntegrityChecker Integrity { get; }
+
+        /// <summary>模组更新检查与缺失前置自动补全。</summary>
+        public ModUpdateService ModUpdates { get; }
 
         public OxygenClient(LauncherOptions options = null)
         {
@@ -61,6 +75,9 @@ namespace Oxygen
             Instances = new InstanceManager(Options);
             Java = new JavaInstaller(Options, Downloader);
             Bedrock = new Bedrock.BedrockClient(Options, Downloader);
+            Backups = new BackupManager(Options);
+            Integrity = new IntegrityChecker(Options, Downloader);
+            ModUpdates = new ModUpdateService(Modrinth, Downloader);
         }
 
         /// <summary>当前生效的认证端点（含可选中转）。</summary>
@@ -184,13 +201,76 @@ namespace Oxygen
             return account;
         }
 
-        /// <summary>登出并删除已保存的账号（含 refresh_token）。</summary>
+        /// <summary>
+        /// 外置登录（LittleSkin / Blessing Skin 等第三方 Yggdrasil）。
+        /// baseUrl 为空时取配置里的 externalAuthBase；登录成功后同样落盘并设为当前账号。
+        /// </summary>
+        public async Task<MinecraftAccount> LoginExternalAsync(string username, string password,
+            string baseUrl = null, CancellationToken ct = default(CancellationToken))
+        {
+            var url = ExternalAuth.NormalizeBase(baseUrl);
+            if (url == null && Config != null) url = ExternalAuth.NormalizeBase(Config.ExternalAuthBase);
+            if (url == null) throw new AuthException("no_endpoint", "未配置外置登录地址（config.json 的 externalAuthBase）");
+
+            var account = await ExternalAuth.LoginAsync(url, username, password, null, ct).ConfigureAwait(false);
+            Adopt(account);
+            return account;
+        }
+
+        /// <summary>已保存的全部账号（用于账号列表 / 切换 / 多开）。</summary>
+        public List<MinecraftAccount> GetAccounts()
+        {
+            return Accounts.LoadAll();
+        }
+
+        /// <summary>切换当前账号（名字或 UUID），并触发 AccountChanged。</summary>
+        public MinecraftAccount SwitchAccount(string nameOrUuid)
+        {
+            if (!Accounts.SetActive(nameOrUuid)) return null;
+            var account = Accounts.Load();
+            CurrentAccount = account;
+            var handler = AccountChanged;
+            if (handler != null) handler(this, account);
+            return account;
+        }
+
+        /// <summary>删除某个已保存账号（名字或 UUID）；删除当前账号时自动切换到下一个。</summary>
+        public bool RemoveAccount(string nameOrUuid)
+        {
+            if (!Accounts.Remove(nameOrUuid)) return false;
+            var account = Accounts.Load();
+            CurrentAccount = account;
+            var handler = AccountChanged;
+            if (handler != null) handler(this, account);
+            return true;
+        }
+
+        /// <summary>重新读取当前账号（例如启动器重启后恢复登录态）。</summary>
+        public MinecraftAccount RestoreAccount()
+        {
+            var account = Accounts.Load();
+            if (account == null) return null;
+            CurrentAccount = account;
+            var handler = AccountChanged;
+            if (handler != null) handler(this, account);
+            return account;
+        }
+
+        /// <summary>登出当前账号并从保存列表中移除（含 refresh_token）。</summary>
         public void Logout()
         {
-            Accounts.Clear();
-            CurrentAccount = null;
+            if (CurrentAccount != null && !string.IsNullOrEmpty(CurrentAccount.Name))
+            {
+                Accounts.Remove(CurrentAccount.Name);
+                CurrentAccount = Accounts.Load();
+            }
+            else
+            {
+                Accounts.Clear();
+                CurrentAccount = null;
+            }
             var handler = AccountChanged;
-            if (handler != null) handler(this, null);
+            if (handler != null) handler(this, CurrentAccount);
         }
 
         private void Adopt(MinecraftAccount account)
@@ -291,9 +371,50 @@ namespace Oxygen
             return version;
         }
 
+        /// <summary>
+        /// 外置登录准备：把当前账号的认证基址写入启动设置，并确保 authlib-injector 已下载，
+        /// 以便 BuildPlan 注入 -javaagent。非外置账号直接返回。
+        /// </summary>
+        private async Task PrepareExternalLoginAsync(LaunchSettings settings, IProgress<string> progress,
+            CancellationToken ct)
+        {
+            if (settings == null) return;
+
+            var account = CurrentAccount;
+            if (account != null && account.IsExternal && !string.IsNullOrEmpty(account.ExternalAuthBase))
+            {
+                if (string.IsNullOrEmpty(settings.ExternalAuthBase))
+                    settings.ExternalAuthBase = account.ExternalAuthBase;
+                settings.UserType = "mojang";
+                if (string.IsNullOrEmpty(settings.AccessToken) || settings.AccessToken == "0")
+                    settings.AccessToken = account.AccessToken;
+                if (string.IsNullOrEmpty(settings.Uuid)) settings.Uuid = account.Uuid;
+                if (string.IsNullOrEmpty(settings.PlayerName)) settings.PlayerName = account.Name;
+            }
+
+            if (string.IsNullOrEmpty(settings.ExternalAuthBase)) return;
+
+            var info = await Authentication.AuthlibInjector.EnsureAsync(Options, Downloader, false, progress, ct)
+                .ConfigureAwait(false);
+            settings.AuthlibInjectorJar = info.JarPath;
+            if (string.IsNullOrEmpty(settings.AuthlibInjectorPrefetched))
+                settings.AuthlibInjectorPrefetched =
+                    await Authentication.AuthlibInjector.FetchPrefetchedAsync(settings.ExternalAuthBase, Downloader, ct)
+                        .ConfigureAwait(false);
+            progress?.Report("外置登录已启用 authlib-injector（" + settings.ExternalAuthBase + "）");
+        }
+
+        /// <summary>确保 authlib-injector 已就绪（手动安装/更新用）。</summary>
+        public Task<Authentication.AuthlibInjectorInfo> EnsureAuthlibInjectorAsync(bool force = false,
+            IProgress<string> progress = null, CancellationToken ct = default(CancellationToken))
+        {
+            return Authentication.AuthlibInjector.EnsureAsync(Options, Downloader, force, progress, ct);
+        }
+
         /// <summary>启动游戏（自动安装缺失内容），返回游戏进程。</summary>
         public async Task<Process> LaunchAsync(LaunchSettings settings, bool downloadAssets = true, IProgress<string> progress = null, CancellationToken ct = default(CancellationToken))
         {
+            await PrepareExternalLoginAsync(settings, progress, ct).ConfigureAwait(false);
             var version = await Versions.ResolveAsync(settings.VersionId, saveToDisk: true, progress, ct).ConfigureAwait(false);
             var install = await Installer.InstallAsync(version, downloadAssets, progress, ct).ConfigureAwait(false);
             var plan = Launcher.BuildPlan(version, install, settings);
@@ -308,6 +429,7 @@ namespace Oxygen
         public async Task<GameSession> LaunchGameAsync(LaunchSettings settings, bool downloadAssets = true,
             IProgress<string> progress = null, CancellationToken ct = default(CancellationToken))
         {
+            await PrepareExternalLoginAsync(settings, progress, ct).ConfigureAwait(false);
             var version = await Versions.ResolveAsync(settings.VersionId, saveToDisk: true, progress, ct).ConfigureAwait(false);
             var install = await Installer.InstallAsync(version, downloadAssets, progress, ct).ConfigureAwait(false);
             var plan = Launcher.BuildPlan(version, install, settings);
@@ -351,18 +473,249 @@ namespace Oxygen
                 settings.ClientId = ResolveClientId();
             }
 
+            if (instance.Config.IntegrityCheck)
+            {
+                try
+                {
+                    var version = await Versions.ResolveAsync(instance.Config.VersionId, saveToDisk: true, progress, ct).ConfigureAwait(false);
+                    var report = await Integrity.CheckAsync(version, progress, ct).ConfigureAwait(false);
+                    if (!report.Ok)
+                    {
+                        progress?.Report(report.ToText());
+                        if (instance.Config.IntegrityRepair)
+                        {
+                            progress?.Report("正在自动修复损坏/缺失的文件…");
+                            report = await Integrity.RepairAsync(version, report, progress, ct).ConfigureAwait(false);
+                            progress?.Report(report.ToText());
+                        }
+                    }
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex)
+                {
+                    progress?.Report("完整性校验失败（已跳过）: " + ex.Message);
+                }
+            }
+
             if (settings.PreflightMode != ModPreflightMode.Off)
             {
-                var preflight = ModPreflight.Run(Options, instance.EffectiveModsDir(Options), instance.Config.Loader);
+                var modsDir = instance.EffectiveModsDir(Options);
+                var preflight = ModPreflight.Run(Options, modsDir, instance.Config.Loader);
+
+                if (preflight.HasErrors && instance.Config.AutoInstallDependencies)
+                {
+                    var missing = ModUpdateService.CollectMissingDependencies(preflight);
+                    if (missing.Count > 0)
+                    {
+                        progress?.Report("检测到 " + missing.Count + " 个缺失前置，正在自动补全…");
+                        var deps = await ModUpdates.InstallMissingDependenciesAsync(preflight, instance.Config.Loader,
+                            instance.Config.VersionId, modsDir, progress, ct,
+                            () => ModPreflight.Run(Options, modsDir, instance.Config.Loader)).ConfigureAwait(false);
+                        progress?.Report(deps.ToText());
+                        preflight = ModPreflight.Run(Options, modsDir, instance.Config.Loader);
+                    }
+                }
+
                 if (preflight.Mods.Count > 0 || preflight.Issues.Count > 0)
                     progress?.Report(preflight.ToText());
                 if (preflight.HasErrors && settings.PreflightMode == ModPreflightMode.Block)
                     throw new IOException("Mod 预校验未通过，已阻止启动：\n" + preflight.ToText());
+
+                if (instance.Config.ModUpdateCheck && ConfigAllowsModUpdatePrompt())
+                {
+                    try
+                    {
+                        var updates = await ModUpdates.CheckUpdatesAsync(preflight, instance.Config.Loader,
+                            instance.Config.VersionId, progress, ct).ConfigureAwait(false);
+                        if (updates.HasUpdates) progress?.Report(updates.ToText());
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception ex)
+                    {
+                        progress?.Report("模组更新检查失败（已跳过）: " + ex.Message);
+                    }
+                }
             }
 
             var session = await LaunchGameAsync(settings, downloadAssets, progress, ct).ConfigureAwait(false);
             instance.MarkPlayed();
             return session;
+        }
+
+        /// <summary>是否允许提示模组更新（用户勾选「不再询问」后为 false）。</summary>
+        private bool ConfigAllowsModUpdatePrompt()
+        {
+            if (Config == null) return true;
+            if (Config.SkipModUpdatePrompt) return false;
+            if (Config.ModUpdatePrompt.HasValue) return Config.ModUpdatePrompt.Value;
+            return true;
+        }
+
+        /// <summary>设置「启动前是否提示模组更新」；skip=true 表示不再询问（持久化到 config.json）。</summary>
+        public void SetModUpdatePrompt(bool enabled, bool skip = false)
+        {
+            var cfg = Config ?? OxygenConfig.FromOptions(Options);
+            cfg.ModUpdatePrompt = enabled;
+            cfg.SkipModUpdatePrompt = skip;
+            cfg.Save(Options.MinecraftDirectory);
+            Config = cfg;
+        }
+
+        /// <summary>手动检查指定游戏目录下 Mod 的更新（仅返回提示，不下载）。</summary>
+        public async Task<ModUpdateReport> CheckModUpdatesAsync(string gameDir, string loader, string gameVersion,
+            IProgress<string> progress = null, CancellationToken ct = default(CancellationToken))
+        {
+            var preflight = ModPreflight.Run(Options, gameDir, loader);
+            return await ModUpdates.CheckUpdatesAsync(preflight, loader, gameVersion, progress, ct).ConfigureAwait(false);
+        }
+
+        /// <summary>手动补全指定游戏目录下缺失的必需前置 Mod（会循环补全新前置自身的依赖）。</summary>
+        public async Task<DependencyInstallResult> InstallMissingModDependenciesAsync(string gameDir, string loader,
+            string gameVersion, IProgress<string> progress = null, CancellationToken ct = default(CancellationToken))
+        {
+            var modsDir = Path.Combine(gameDir ?? "", "mods");
+            var preflight = ModPreflight.Run(Options, gameDir, loader);
+            return await ModUpdates.InstallMissingDependenciesAsync(preflight, loader, gameVersion, modsDir, progress, ct,
+                () => ModPreflight.Run(Options, gameDir, loader)).ConfigureAwait(false);
+        }
+
+        // ===== 文件完整性校验与修复 =====
+
+        /// <summary>校验某个版本的文件完整性（libraries / assets / 客户端 jar）。</summary>
+        public async Task<IntegrityReport> CheckIntegrityAsync(string versionId, IProgress<string> progress = null,
+            CancellationToken ct = default(CancellationToken))
+        {
+            var version = await Versions.ResolveAsync(versionId, saveToDisk: true, progress, ct).ConfigureAwait(false);
+            return await Integrity.CheckAsync(version, progress, ct).ConfigureAwait(false);
+        }
+
+        /// <summary>校验并自动修复（缺失或损坏的文件重新下载）。</summary>
+        public async Task<IntegrityReport> RepairIntegrityAsync(string versionId, IProgress<string> progress = null,
+            CancellationToken ct = default(CancellationToken))
+        {
+            var version = await Versions.ResolveAsync(versionId, saveToDisk: true, progress, ct).ConfigureAwait(false);
+            return await Integrity.RepairAsync(version, null, progress, ct).ConfigureAwait(false);
+        }
+
+        // ===== 存档 / 游戏目录备份 =====
+
+        /// <summary>备份存档到 &lt;gameDir&gt;/Oxygen/backup/world/&lt;版本&gt;/saves.zip。</summary>
+        public BackupResult BackupWorlds(string gameDir, string versionId, IEnumerable<string> worlds = null,
+            IProgress<string> progress = null)
+        {
+            return Backups.CreateWorldBackup(gameDir, versionId, worlds, progress);
+        }
+
+        /// <summary>备份整个游戏目录（可选同时保存当前版本设置）。</summary>
+        public BackupResult BackupGame(string gameDir, string versionId, bool includeVersionSettings = false,
+            IProgress<string> progress = null)
+        {
+            return Backups.CreateGameBackup(gameDir, versionId, includeVersionSettings, progress);
+        }
+
+        /// <summary>列出某个游戏目录下的全部备份。</summary>
+        public List<BackupEntry> ListBackups(string gameDir)
+        {
+            return Backups.ListBackups(gameDir);
+        }
+
+        /// <summary>恢复世界备份；目标已存在时按 (原名).backup{N} 轮转，绝不覆盖。</summary>
+        public RestoreResult RestoreWorldBackup(string zipPath, string gameDir, IProgress<string> progress = null)
+        {
+            return Backups.RestoreWorldBackup(zipPath, gameDir, progress);
+        }
+
+        /// <summary>恢复游戏备份；目标已存在时按 (原名).backup{N} 轮转，绝不覆盖。</summary>
+        public RestoreResult RestoreGameBackup(string zipPath, string gameDir, IProgress<string> progress = null)
+        {
+            return Backups.RestoreGameBackup(zipPath, gameDir, progress);
+        }
+
+        /// <summary>删除指定备份文件。</summary>
+        public bool DeleteBackup(string zipPath)
+        {
+            return Backups.Delete(zipPath);
+        }
+
+        /// <summary>删除指定备份文件；失败时通过 reason 说明原因（如被其它增量备份依赖）。</summary>
+        public bool DeleteBackup(string zipPath, out string reason)
+        {
+            return Backups.Delete(zipPath, out reason);
+        }
+
+        // ===== servers.dat 服务器列表 =====
+
+        /// <summary>读取 &lt;gameDir&gt;/servers.dat（与游戏内列表完全兼容）。</summary>
+        public ServerList LoadServers(string gameDir)
+        {
+            return ServerList.Load(gameDir);
+        }
+
+        /// <summary>一次性查询多个服务器状态（并发）。</summary>
+        public Task<List<ServerStatus>> PingServersAsync(IEnumerable<string> addresses,
+            int protocolVersion = ServerPinger.DefaultProtocol, CancellationToken ct = default(CancellationToken))
+        {
+            return ServerPinger.PingAllAsync(addresses, protocolVersion, ct);
+        }
+
+        /// <summary>查询 servers.dat 中全部服务器的状态。</summary>
+        public async Task<List<ServerStatus>> PingServerListAsync(string gameDir,
+            int protocolVersion = ServerPinger.DefaultProtocol, CancellationToken ct = default(CancellationToken))
+        {
+            var list = ServerList.Load(gameDir);
+            var addresses = list.Entries.Where(e => !e.Hidden).Select(e => e.Ip).ToList();
+            return await ServerPinger.PingAllAsync(addresses, protocolVersion, ct).ConfigureAwait(false);
+        }
+
+        // ===== 基岩版服务器 ping =====
+
+        /// <summary>ping 单个基岩版服务器（RakNet UDP，默认端口 19132）。</summary>
+        public Task<BedrockServerStatus> PingBedrockServerAsync(string address, int timeoutMs = 3000,
+            CancellationToken ct = default(CancellationToken))
+        {
+            return BedrockPinger.PingAsync(address, timeoutMs, ct);
+        }
+
+        /// <summary>一次性查看多个基岩版服务器状态（并发）。</summary>
+        public Task<List<BedrockServerStatus>> PingBedrockServersAsync(IEnumerable<string> addresses,
+            int timeoutMs = 3000, CancellationToken ct = default(CancellationToken))
+        {
+            return BedrockPinger.PingAllAsync(addresses, timeoutMs, ct);
+        }
+
+        // ===== 实例导出 / 导入 =====
+
+        /// <summary>导出实例为 zip（默认落到 &lt;mc&gt;/Oxygen/exports/&lt;id&gt;-&lt;时间&gt;.zip）。</summary>
+        public InstanceExportResult ExportInstance(string instanceId, string destPath = null,
+            IProgress<string> progress = null)
+        {
+            return Instances.Export(instanceId, destPath, progress);
+        }
+
+        /// <summary>从 zip 导入实例（返回新实例；newName 可覆盖显示名）。</summary>
+        public Instance ImportInstance(string zipPath, string newName = null, IProgress<string> progress = null)
+        {
+            return Instances.Import(zipPath, newName, progress);
+        }
+
+        // ===== 启动日志（结构化记录） =====
+
+        /// <summary>列举某个游戏目录下最近的启动记录（launch-*.json，按时间倒序）。</summary>
+        public List<Diagnostics.LaunchLogRecord> ListLaunchLogs(string gameDir, int max = 20)
+        {
+            return Diagnostics.LaunchLog.ListRecent(Path.Combine(gameDir ?? "", "Oxygen", "logs"), max);
+        }
+
+        /// <summary>读取一条启动记录。</summary>
+        public Diagnostics.LaunchLogRecord ReadLaunchLog(string path)
+        {
+            return Diagnostics.LaunchLog.Load(path);
+        }
+
+        /// <summary>清理启动记录，只保留最近 keep 条。</summary>
+        public int PruneLaunchLogs(string gameDir, int keep = 50)
+        {
+            return Diagnostics.LaunchLog.Prune(Path.Combine(gameDir ?? "", "Oxygen", "logs"), keep);
         }
     }
 }

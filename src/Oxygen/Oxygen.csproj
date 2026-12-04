@@ -5,7 +5,7 @@
     <AssemblyName>Oxygen</AssemblyName>
     <RootNamespace>Oxygen</RootNamespace>
     <LangVersion>7.3</LangVersion>
-    <Version>2.1.0</Version>
+    <Version>2.2.0</Version>
     <Description>Oxygen - Minecraft Java &amp; Bedrock Edition launcher core (.NET Framework 4.8)</Description>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
   </PropertyGroup>
