@@ -1,4 +1,4 @@
-# Oxygen Launcher Core
+# Oxygen Launcher Core（不再新增功能，仅修复严重 bug，后续功能开发请见 Rust 重写版（OxygenRustCore））
 
 [English](README.en.md) | 简体中文
 
