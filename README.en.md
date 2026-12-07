@@ -1,4 +1,4 @@
-# Oxygen Launcher Core
+# Oxygen Launcher Core (No longer updated; serious bug fixes only. For new features, see OxygenRustCore.)
 
 English | [简体中文](README.md)
 
